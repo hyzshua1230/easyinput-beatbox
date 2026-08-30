@@ -21,6 +21,7 @@ idf_component_register(
         esp_driver_gpio
         esp_driver_i2s
         esp_timer
+        led_strip
     EMBED_FILES
         "audio/samples/kick.raw"
         "audio/samples/snare.raw"

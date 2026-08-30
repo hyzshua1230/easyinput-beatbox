@@ -1,4 +1,4 @@
-#include "led_status.h"
+﻿#include "led_status.h"
 
 #include "board_pins.h"
 #include "board_power.h"
@@ -14,6 +14,35 @@ static uint8_t s_step;
 static bool s_accent;
 static uint16_t s_preview_bpm;
 
+typedef struct {
+    uint8_t r;
+    uint8_t g;
+    uint8_t b;
+} led_rgb_t;
+
+/*
+ * Five-color flow levels use the WS2812 scale range (0-255). The moving
+ * highlight remains deliberately soft; the downbeat is clearer without
+ * returning to the previous glare-heavy peak.
+ */
+#define LED_BASE_LEVEL       6u
+#define LED_FLOW_LEVEL      18u
+#define LED_BEAT_BOOST      38u
+#define LED_ACCENT_BOOST    66u
+#define LED_ACCENT_WASH      4u
+#define LED_TEMPO_LEVEL     42u
+#define LED_TEMPO_DIM_LEVEL  2u
+#define LED_IDLE_LEVEL       3u
+
+/* One distinct, balanced color per physical pixel. */
+static const led_rgb_t s_flow_palette[] = {
+    {0, 190, 165},   /* turquoise */
+    {0, 115, 255},   /* azure */
+    {115, 55, 255},  /* violet */
+    {235, 35, 155},  /* magenta */
+    {255, 105, 25},  /* amber */
+};
+
 static uint8_t scale_u8(uint8_t value, uint8_t scale)
 {
     return (uint8_t)(((uint16_t)value * scale) / 255u);
@@ -25,7 +54,32 @@ static esp_err_t set_rgb(uint8_t index, uint8_t r, uint8_t g, uint8_t b, uint8_t
                                scale_u8(b, scale));
 }
 
-/* 0 → 1 → 2 → 3 → 4 → 3 → 2 → 1, then repeat. */
+static esp_err_t set_color(uint8_t index, const led_rgb_t *color, uint8_t level)
+{
+    return set_rgb(index, color->r, color->g, color->b, level);
+}
+
+static uint8_t lerp_u8(uint8_t from, uint8_t to, uint8_t mix)
+{
+    const uint16_t keep = (uint16_t)(255u - mix);
+    return (uint8_t)(((uint16_t)from * keep + (uint16_t)to * mix + 127u) / 255u);
+}
+
+static led_rgb_t blend_color(const led_rgb_t *from, const led_rgb_t *to, uint8_t mix)
+{
+    return (led_rgb_t){
+        .r = lerp_u8(from->r, to->r, mix),
+        .g = lerp_u8(from->g, to->g, mix),
+        .b = lerp_u8(from->b, to->b, mix),
+    };
+}
+
+static uint8_t clamp_level(uint16_t level)
+{
+    return (uint8_t)(level > 255u ? 255u : level);
+}
+
+/* 0 -> 1 -> 2 -> 3 -> 4 -> 3 -> 2 -> 1, then repeat. */
 static uint8_t path_index(uint8_t step)
 {
     const uint8_t phase = step & 0x07;
@@ -51,7 +105,7 @@ esp_err_t led_status_init(void)
     ESP_RETURN_ON_ERROR(led_strip_new_rmt_device(&strip_config, &rmt_config, &s_strip), TAG,
                         "led_strip_new_rmt_device failed");
     ESP_RETURN_ON_ERROR(led_strip_clear(s_strip), TAG, "clear failed");
-    ESP_LOGI(TAG, "WS2812 ready (%d pixels, spring + breath animation)", BOARD_WS2812_COUNT);
+    ESP_LOGI(TAG, "WS2812 ready (%d pixels, soft five-color flow)", BOARD_WS2812_COUNT);
     return ESP_OK;
 }
 
@@ -88,48 +142,74 @@ esp_err_t led_status_update(int64_t now_us, uint16_t bpm, bool running)
     ESP_RETURN_ON_FALSE(s_strip != NULL, ESP_ERR_INVALID_STATE, TAG, "not inited");
     ESP_RETURN_ON_ERROR(led_strip_clear(s_strip), TAG, "clear");
 
+    /* ---- BPM preview: speed controls how many colors are emphasized ---- */
     if (now_us < s_tempo_preview_until_us) {
-        /* One short amber marker; never turn the whole strip into a bar. */
-        uint16_t normalized = s_preview_bpm > 60 ? (uint16_t)(s_preview_bpm - 60) : 0;
-        if (normalized > 180) {
-            normalized = 180;
+        uint16_t norm = s_preview_bpm > 60u ? (uint16_t)(s_preview_bpm - 60u) : 0u;
+        if (norm > 180u) norm = 180u;
+        const uint8_t lit = (uint8_t)(1u + (norm * 4u) / 180u);  /* 1..5 LEDs */
+        const uint8_t palette_size =
+            (uint8_t)(sizeof(s_flow_palette) / sizeof(s_flow_palette[0]));
+        const uint8_t offset = (uint8_t)((norm / 36u) % palette_size);
+        for (uint8_t i = 0; i < BOARD_WS2812_COUNT; ++i) {
+            const led_rgb_t *color = &s_flow_palette[(uint8_t)(i + offset) % palette_size];
+            const uint8_t level = i < lit ? LED_TEMPO_LEVEL : LED_TEMPO_DIM_LEVEL;
+            ESP_RETURN_ON_ERROR(set_color(i, color, level), TAG, "bpm led");
         }
-        const uint8_t marker = (uint8_t)((normalized * 4u + 90u) / 180u);
-        ESP_RETURN_ON_ERROR(set_rgb(marker, 255, 64, 0, 72), TAG, "tempo marker");
         return led_strip_refresh(s_strip);
     }
 
+    /* ---- Stopped: near-off cool blue — instrument is "ready", not dead ---- */
     if (!running) {
-        /* A stopped instrument is visually quiet. */
+        for (int i = 0; i < BOARD_WS2812_COUNT; ++i) {
+            /* hue 220 = cool blue, faint glow */
+            ESP_RETURN_ON_ERROR(
+                led_strip_set_pixel_hsv(s_strip, (uint32_t)i, 220u, 180u, LED_IDLE_LEVEL),
+                TAG, "idle pixel");
+        }
         return led_strip_refresh(s_strip);
     }
 
+    /* ---- Running: five colors morph while a soft highlight travels ---- */
     const int64_t period_us = 60000000LL / (bpm < 60 ? 60 : bpm);
     int64_t elapsed = now_us - s_last_beat_us;
-    if (elapsed < 0) {
-        elapsed = 0;
-    }
-    if (elapsed > period_us) {
-        elapsed = period_us;
-    }
+    if (elapsed < 0) elapsed = 0;
+    if (elapsed > period_us) elapsed = period_us;
 
-    /*
-     * Smoothstep crossfade preserves perceived energy: light appears to move
-     * between adjacent pixels instead of one pixel snapping off and another
-     * snapping on. Only those two pixels are lit.
-     */
     const float phase = (float)elapsed / (float)period_us;
-    const float transfer = phase * phase * (3.0f - 2.0f * phase);
-    const uint8_t from_level = (uint8_t)(185.0f * (1.0f - transfer));
-    const uint8_t to_level = (uint8_t)(185.0f * transfer);
-    const uint8_t from = path_index(s_step);
-    const uint8_t to = path_index((uint8_t)(s_step + 1));
 
-    if (s_accent && phase < 0.35f) {
-        ESP_RETURN_ON_ERROR(set_rgb(from, 255, 105, 10, from_level), TAG, "accent transfer");
-    } else {
-        ESP_RETURN_ON_ERROR(set_rgb(from, 255, 38, 0, from_level), TAG, "from transfer");
+    /* Quadratic decay keeps the beat readable without a hard flash. */
+    const float d = 1.0f - phase;
+    const float decay = d * d;
+
+    /* The highlight follows the existing 0->4->0 instrument path. */
+    const uint8_t from = path_index(s_step);
+    const uint8_t to   = path_index((uint8_t)(s_step + 1u));
+
+    /* Smoothstep drives both spatial movement and color morphing. */
+    const float transfer = phase * phase * (3.0f - 2.0f * phase);
+    const uint8_t color_mix = (uint8_t)(transfer * 255.0f);
+
+    const uint8_t palette_size =
+        (uint8_t)(sizeof(s_flow_palette) / sizeof(s_flow_palette[0]));
+    const uint8_t boost = s_accent ? LED_ACCENT_BOOST : LED_BEAT_BOOST;
+    const uint8_t moving_level = (uint8_t)(LED_FLOW_LEVEL + (float)boost * decay);
+    const uint8_t wash =
+        s_accent ? (uint8_t)((float)LED_ACCENT_WASH * decay) : 0u;
+
+    for (uint8_t i = 0; i < BOARD_WS2812_COUNT; ++i) {
+        const led_rgb_t *current =
+            &s_flow_palette[(uint8_t)(i + s_step) % palette_size];
+        const led_rgb_t *next =
+            &s_flow_palette[(uint8_t)(i + s_step + 1u) % palette_size];
+        const led_rgb_t color = blend_color(current, next, color_mix);
+
+        uint16_t level = (uint16_t)LED_BASE_LEVEL + wash;
+        if (i == from) {
+            level += (uint16_t)((float)moving_level * (1.0f - transfer));
+        } else if (i == to) {
+            level += (uint16_t)((float)moving_level * transfer);
+        }
+        ESP_RETURN_ON_ERROR(set_color(i, &color, clamp_level(level)), TAG, "flow pixel");
     }
-    ESP_RETURN_ON_ERROR(set_rgb(to, 255, 38, 0, to_level), TAG, "to transfer");
     return led_strip_refresh(s_strip);
 }

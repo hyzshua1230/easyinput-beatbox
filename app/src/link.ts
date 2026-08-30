@@ -31,7 +31,8 @@ export class BeatboxLink {
   private decoder = new TextDecoder();
   private reconnectTimer: number | null = null;
   private userDisconnected = false;
-  private closing = false;
+  private openPromise: Promise<void> | null = null;
+  private closePromise: Promise<void> | null = null;
   private staleTimer: number | null = null;
   private commitTimer: number | null = null;
   private pendingCommitBank: 0 | 1 | 2 | null = null;
@@ -76,6 +77,11 @@ export class BeatboxLink {
 
   async disconnect() {
     this.userDisconnected = true;
+    try {
+      await this.openPromise;
+    } catch {
+      /* 打开失败后仍继续清理 */
+    }
     await this.closePort();
     this.patch((s) => markDisconnected(s, "未连接"));
   }
@@ -90,7 +96,14 @@ export class BeatboxLink {
   }
 
   private async tryExistingPorts() {
-    if (this.userDisconnected || this.state.connected || this.readLoopActive) return;
+    if (
+      this.userDisconnected ||
+      this.state.connected ||
+      this.readLoopActive ||
+      this.openPromise
+    ) {
+      return;
+    }
     const ports = await navigator.serial.getPorts();
     for (const port of ports) {
       const info = port.getInfo();
@@ -108,21 +121,48 @@ export class BeatboxLink {
   }
 
   private async openPort(port: SerialPort) {
-    if (this.port === port && this.state.connected) return;
+    const previousOpen = this.openPromise;
+    const operation = (async () => {
+      if (previousOpen) {
+        try {
+          await previousOpen;
+        } catch {
+          /* 前一次失败不阻止本次连接 */
+        }
+      }
 
+      if (this.port === port && (this.state.connected || this.readLoopActive)) return;
+      await this.doOpenPort(port);
+    })();
+
+    this.openPromise = operation;
+    try {
+      await operation;
+    } finally {
+      if (this.openPromise === operation) this.openPromise = null;
+    }
+  }
+
+  private async doOpenPort(port: SerialPort) {
     await this.closePort();
     this.port = port;
 
-    await port.open({ baudRate: 115200 });
-    this.writer = port.writable?.getWriter() ?? null;
-    this.reader = port.readable?.getReader() ?? null;
-    this.readLoopActive = true;
-    this.rxText = "";
+    try {
+      await port.open({ baudRate: 115200 });
+      this.writer = port.writable?.getWriter() ?? null;
+      this.reader = port.readable?.getReader() ?? null;
+      const reader = this.reader;
+      this.readLoopActive = true;
+      this.rxText = "";
 
-    this.patch((s) => markConnecting(s));
-    void this.writeLine('{"t":"ping"}');
-    void this.readLoop();
-    this.armStaleWatch();
+      this.patch((s) => markConnecting(s));
+      void this.writeLine('{"t":"ping"}');
+      if (reader) void this.readLoop(reader, port);
+      this.armStaleWatch();
+    } catch (error) {
+      if (this.port === port) await this.closePort();
+      throw error;
+    }
   }
 
   private armStaleWatch() {
@@ -136,8 +176,21 @@ export class BeatboxLink {
   }
 
   private async closePort() {
-    if (this.closing) return;
-    this.closing = true;
+    if (this.closePromise) {
+      await this.closePromise;
+      return;
+    }
+
+    const operation = this.doClosePort();
+    this.closePromise = operation;
+    try {
+      await operation;
+    } finally {
+      if (this.closePromise === operation) this.closePromise = null;
+    }
+  }
+
+  private async doClosePort() {
     this.readLoopActive = false;
     const reader = this.reader;
     const writer = this.writer;
@@ -165,16 +218,17 @@ export class BeatboxLink {
     } catch {
       /* ignore */
     }
-    this.closing = false;
   }
 
-  private async readLoop() {
-    const reader = this.reader;
-    if (!reader) return;
+  private async readLoop(
+    reader: ReadableStreamDefaultReader<Uint8Array>,
+    port: SerialPort,
+  ) {
     try {
-      while (this.readLoopActive) {
+      while (this.readLoopActive && this.reader === reader && this.port === port) {
         const { value, done } = await reader.read();
         if (done) break;
+        if (this.reader !== reader || this.port !== port) break;
         if (!value) continue;
         this.rxText += this.decoder.decode(value, { stream: true });
         let nl: number;
@@ -187,11 +241,12 @@ export class BeatboxLink {
     } catch {
       /* disconnect */
     } finally {
+      if (this.reader !== reader || this.port !== port) return;
       this.readLoopActive = false;
       this.patch((s) =>
         markDisconnected(s, this.userDisconnected ? "未连接" : "已断开，正在重连…"),
       );
-      void this.closePort();
+      await this.closePort();
     }
   }
 
@@ -200,10 +255,12 @@ export class BeatboxLink {
   }
 
   private async writeLine(line: string) {
-    if (!this.writer) return;
+    const writer = this.writer;
+    if (!writer) return;
     try {
-      await this.writer.write(this.encoder.encode(line + "\n"));
+      await writer.write(this.encoder.encode(line + "\n"));
     } catch {
+      if (this.writer !== writer) return;
       this.patch((s) => markDisconnected(s, "写入失败，正在重连…"));
       void this.closePort();
     }

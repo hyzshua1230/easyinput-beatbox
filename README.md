@@ -69,18 +69,36 @@ EasyInput Beatbox 不是一个把按键事件发送给电脑后才发声的控�
 
 - [EasyInput V2.0 开发板](https://github.com/CY-CHENYUE/easyinput-board-cy)；
 - 支持数据传输的 USB-C 线；
-- ESP-IDF 5.4.1，目标芯片为 `esp32s3`；
+- ESP-IDF 5.5.5，目标芯片为 `esp32s3`；
 - Node.js 与 pnpm；
 - Chrome 或 Edge（使用网页版本时）。
 
+课程原案例使用 ESP-IDF 5.4.1。本仓库改用 5.5.5，是为了与 EasyInput V2.0 的其他固件项目共用同一套本地编译环境，减少重复安装和环境切换。项目没有依赖 5.5.5 独有的产品功能；当前代码已在 5.5.5 下完成本地构建验证。
+
 ### 构建与烧录固件
+
+macOS / Linux：
 
 ```bash
 cd firmware
-. ~/esp/v5.4.1/esp-idf/export.sh
+. ~/esp/esp-idf/export.sh
 idf.py set-target esp32s3
 idf.py build
 ```
+
+Windows（PowerShell）：
+
+```powershell
+# 增量构建
+powershell -ExecutionPolicy Bypass -File scripts\build_firmware.ps1
+
+# 需要彻底重来时
+powershell -ExecutionPolicy Bypass -File scripts\build_firmware.ps1 fullclean
+```
+
+`scripts/build_firmware.ps1` 会加载 EIM 安装的 ESP-IDF 环境（`C:\esp\v5.5.5\esp-idf` 与 `C:\Espressif\tools`），并把 `~/.espressif` 下的 Xtensa 工具链补进 `PATH`，因此不需要手工开 ESP-IDF 命令行。它还会把组件仓库目录指向临时目录，避免为已 vendored 的 `led_strip` 触发联网查询。
+
+> `led_strip` 已作为本地组件放在 `firmware/components/led_strip`，因此 `firmware/main/idf_component.yml` 不再声明 `espressif/led_strip`。构建时不需要访问组件仓库。
 
 开发板保持开机，短按一次 BOOT 并松开；电脑出现 ESP32-S3 下载端口后执行：
 
@@ -89,6 +107,27 @@ idf.py -p /dev/cu.usbmodem* flash
 ```
 
 烧录完成后关闭开发板电源，再重新开机。端口名称会随电脑环境变化，不要把某一个 `usbmodem` 编号写死。
+
+在 Windows 上可以用仓库自带的封装，它会配好 ESP-IDF 环境后再调用 `idf.py`：
+
+```bash
+bash scripts/idf.sh -p COM6 flash
+```
+
+`scripts/idf.sh` 存在的理由：Git Bash 会向子进程注入 `MSYSTEM`，而 `idf.py` 一旦发现这个变量就只打印一条 MSys 警告然后跳过 `main()`，表现为"命令无输出直接退出"。脚本改为经 `scripts/idf_run.py` 启动 `idf.py`，由后者在 Python 进程内删掉该变量。
+
+### 真机验收
+
+```bash
+python scripts/verify_device.py COM6
+```
+
+脚本会通过 USB Serial 驱动板子，逐档核对 60 / 120 / 180 / 240 BPM 的实际拍点间隔，并检查 A/B、Fill、Swing、Click、Volume 与 Stop。
+
+两个容易踩的坑，脚本已经处理，改动验证逻辑时要注意：
+
+- **测速必须用 `beat` 事件帧，不能用 `state.bpm` 的 `beat` 字段。** `state` 快照只有约 2 Hz，用它推算会欠采样，把 180 BPM 测成 111 BPM。
+- **测 Pattern 相关功能前必须先发 `{"t":"mode","v":1}`。** 鼓机层默认关闭，而 `sequencer_on_tick()`（其中才会调用 `pattern_poll_variation()` 应用 A/B 切换）在 `audio_click.c` 里是受 `drum_mode` 门控的。不开鼓机层时 A/B 切换会静默失效。
 
 ### 启动网页应用
 
@@ -149,6 +188,7 @@ ESP32-S3 的原生 USB PHY 同时承担烧录、Serial/JTAG 与 USB MIDI Class �
 ```text
 easyinput-beatbox/
 ├── firmware/          ESP-IDF 固件
+│   ├── components/    本地组件（led_strip，避免联网拉取）
 │   └── main/
 │       ├── board/     按键、板级常量与共享电源
 │       ├── audio/     I2S、click、采样播放与混音
