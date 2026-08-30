@@ -1,13 +1,16 @@
 #include "audio_click.h"
+#include "board_battery.h"
 #include "board_keys.h"
 #include "board_power.h"
 #include "clock.h"
+#include "device_storage.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "host_link.h"
 #include "led_status.h"
+#include "nvs.h"
 #include "pattern.h"
 #include "tempo.h"
 
@@ -24,12 +27,26 @@ static bool s_fill_held;
 static bool s_drum_mode;
 /* Host UI overdub: lock S7 / S8 / encoder press while armed. */
 static bool s_record_armed;
+static device_storage_snapshot_t s_startup_project = {
+    .bpm = 120,
+    .swing = 50,
+    .volume = 100,
+    .brightness = 100,
+    .click = true,
+    .drum_mode = false,
+};
+static bool s_storage_ready;
 
 static void send_status(void)
 {
     const uint8_t volume = s_audio_ready ? audio_click_get_volume() : 100;
+    board_battery_status_t battery = {0};
+    board_battery_get_status(&battery);
+    const uint32_t uptime_s = (uint32_t)(esp_timer_get_time() / 1000000LL);
     host_link_send_status(tempo_get_bpm(), tempo_is_running(), s_last_beat_in_bar, s_last_step,
-                          s_last_bar, s_last_tick, s_drum_mode, volume);
+                          s_last_bar, s_last_tick, s_drum_mode, volume,
+                          led_status_get_brightness(), battery.valid, battery.millivolts,
+                          battery.percent, battery.external_power, battery.charging, uptime_s);
 }
 
 static void apply_encoder_bpm(int8_t delta)
@@ -135,7 +152,12 @@ static void on_host_swing(uint8_t swing)
 
 static void on_host_variation(uint8_t var)
 {
-    pattern_request_variation(var);
+    if (tempo_is_running()) {
+        pattern_request_variation(var);
+    } else {
+        pattern_set_variation_immediate(var);
+    }
+    led_status_show_variation(var, esp_timer_get_time());
     send_status();
 }
 
@@ -143,6 +165,7 @@ static void on_host_fill(bool held)
 {
     s_fill_held = held;
     pattern_set_fill(held);
+    led_status_set_fill(held);
     send_status();
 }
 
@@ -181,6 +204,13 @@ static void on_host_volume(uint8_t volume)
     send_status();
 }
 
+static void on_host_brightness(uint8_t brightness)
+{
+    if (led_status_set_brightness(brightness) == ESP_OK) {
+        send_status();
+    }
+}
+
 static void on_host_pattern_set(uint8_t bank, uint32_t rev, const uint8_t *bytes)
 {
     const esp_err_t err = pattern_set_bank(bank, rev, bytes);
@@ -195,8 +225,22 @@ static void on_host_pattern_set(uint8_t bank, uint32_t rev, const uint8_t *bytes
 
 static void on_host_save(void)
 {
-    /* MVP: acknowledge save; NVS persistence is a follow-up. */
-    host_link_send_ack("save", true, pattern_revision());
+    device_storage_snapshot_t snapshot = {
+        .revision = pattern_revision(),
+        .bpm = tempo_get_bpm(),
+        .swing = pattern_swing(),
+        .volume = s_audio_ready ? audio_click_get_volume() : 100,
+        .brightness = led_status_get_brightness(),
+        .click = pattern_click_enabled(),
+        .drum_mode = s_drum_mode,
+    };
+    pattern_copy_all(snapshot.banks);
+    const esp_err_t err =
+        s_storage_ready ? device_storage_save(&snapshot) : ESP_ERR_INVALID_STATE;
+    host_link_send_ack("save", err == ESP_OK, pattern_revision());
+    if (err != ESP_OK) {
+        host_link_send_error("save", esp_err_to_name(err));
+    }
 }
 
 static void on_host_ping(void)
@@ -274,8 +318,7 @@ static void handle_pads(const board_input_snapshot_t *in)
                     on_host_fill(false);
                 }
             } else if (s7_armed) {
-                pattern_request_variation(pattern_variation() ? 0 : 1);
-                send_status();
+                on_host_variation(pattern_variation() ? 0 : 1);
             }
             s7_armed = false;
             s7_fill_from_hold = false;
@@ -290,8 +333,26 @@ static void handle_pads(const board_input_snapshot_t *in)
 void app_main(void)
 {
     ESP_ERROR_CHECK(board_keys_init());
+    ESP_ERROR_CHECK(board_battery_init());
+    (void)board_battery_poll(esp_timer_get_time());
     ESP_ERROR_CHECK(board_power_enable_peripherals());
     ESP_ERROR_CHECK(pattern_init());
+    const esp_err_t storage_init_error = device_storage_init();
+    if (storage_init_error == ESP_OK) {
+        s_storage_ready = true;
+        const esp_err_t load_error = device_storage_load(&s_startup_project);
+        if (load_error == ESP_OK) {
+            (void)pattern_restore_all(s_startup_project.banks, s_startup_project.revision,
+                                      s_startup_project.swing, s_startup_project.click);
+            s_drum_mode = s_startup_project.drum_mode;
+            ESP_LOGI(TAG, "restored saved project");
+        } else if (load_error != ESP_ERR_NVS_NOT_FOUND &&
+                   load_error != ESP_ERR_NVS_NOT_INITIALIZED) {
+            ESP_LOGW(TAG, "saved project unavailable: %s", esp_err_to_name(load_error));
+        }
+    } else {
+        ESP_LOGW(TAG, "NVS unavailable: %s", esp_err_to_name(storage_init_error));
+    }
     ESP_ERROR_CHECK(host_link_init());
 
     const host_link_handlers_t handlers = {
@@ -304,6 +365,7 @@ void app_main(void)
         .on_click = on_host_click,
         .on_mode = on_host_mode,
         .on_volume = on_host_volume,
+        .on_brightness = on_host_brightness,
         .on_pattern_set = on_host_pattern_set,
         .on_save = on_host_save,
         .on_ping = on_host_ping,
@@ -312,17 +374,20 @@ void app_main(void)
     host_link_set_handlers(&handlers);
 
     ESP_ERROR_CHECK(led_status_init());
+    ESP_ERROR_CHECK(led_status_set_brightness(s_startup_project.brightness));
     const esp_err_t audio_err = audio_click_init();
     if (audio_err != ESP_OK) {
         ESP_LOGW(TAG, "audio init failed (%s); LEDs/keys still run", esp_err_to_name(audio_err));
     } else {
         s_audio_ready = true;
     }
-    ESP_ERROR_CHECK(tempo_init(120));
+    ESP_ERROR_CHECK(tempo_init(s_startup_project.bpm));
     if (s_audio_ready) {
+        ESP_ERROR_CHECK(audio_click_set_volume(s_startup_project.volume));
         ESP_ERROR_CHECK(audio_click_set_bpm(tempo_get_bpm()));
         ESP_ERROR_CHECK(audio_click_set_metronome(pattern_click_enabled()));
-        ESP_ERROR_CHECK(audio_click_set_mode(AUDIO_MODE_METRONOME));
+        ESP_ERROR_CHECK(audio_click_set_mode(s_drum_mode ? AUDIO_MODE_DRUM
+                                                        : AUDIO_MODE_METRONOME));
     }
 
     ESP_ERROR_CHECK(led_status_set_solid_rgb(0, 18, 0));
@@ -363,6 +428,7 @@ void app_main(void)
         host_link_poll_rx();
 
         const int64_t now = esp_timer_get_time();
+        (void)board_battery_poll(now);
 
         audio_beat_event_t beat_event;
         while (s_audio_ready && audio_click_poll_beat(&beat_event)) {

@@ -89,6 +89,13 @@ void pattern_request_variation(uint8_t var)
     s_var_pending = true;
 }
 
+void pattern_set_variation_immediate(uint8_t var)
+{
+    s_var = var ? 1 : 0;
+    s_pending_var = s_var;
+    s_var_pending = false;
+}
+
 void pattern_poll_variation(uint16_t tick_in_bar)
 {
     if (!s_var_pending) {
@@ -115,6 +122,28 @@ const pattern_bank_t *pattern_bank(uint8_t bank)
         return &s_banks[BEATBOX_BANK_A];
     }
     return &s_banks[bank];
+}
+
+void pattern_copy_all(pattern_bank_t out[BEATBOX_BANK_COUNT])
+{
+    if (out != NULL) {
+        memcpy(out, s_banks, sizeof(s_banks));
+    }
+}
+
+esp_err_t pattern_restore_all(const pattern_bank_t banks[BEATBOX_BANK_COUNT],
+                              uint32_t revision, uint8_t swing, bool click)
+{
+    if (banks == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    memcpy(s_banks, banks, sizeof(s_banks));
+    s_revision = revision == 0 ? 1 : revision;
+    s_swing = beatbox_clamp_swing(swing);
+    s_click = click;
+    s_fill = false;
+    pattern_set_variation_immediate(0);
+    return ESP_OK;
 }
 
 esp_err_t pattern_set_bank(uint8_t bank, uint32_t expected_rev, const uint8_t *bytes)

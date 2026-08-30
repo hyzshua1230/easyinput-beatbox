@@ -10,9 +10,13 @@ static const char *TAG = "led_status";
 static led_strip_handle_t s_strip;
 static int64_t s_last_beat_us;
 static int64_t s_tempo_preview_until_us;
+static int64_t s_variation_preview_until_us;
 static uint8_t s_step;
+static uint8_t s_preview_variation;
 static bool s_accent;
+static bool s_fill_active;
 static uint16_t s_preview_bpm;
+static uint8_t s_brightness = 100;
 
 typedef struct {
     uint8_t r;
@@ -33,6 +37,8 @@ typedef struct {
 #define LED_TEMPO_LEVEL     42u
 #define LED_TEMPO_DIM_LEVEL  2u
 #define LED_IDLE_LEVEL       3u
+#define LED_CUE_LEVEL       38u
+#define LED_CUE_DIM_LEVEL    4u
 
 /* One distinct, balanced color per physical pixel. */
 static const led_rgb_t s_flow_palette[] = {
@@ -50,8 +56,9 @@ static uint8_t scale_u8(uint8_t value, uint8_t scale)
 
 static esp_err_t set_rgb(uint8_t index, uint8_t r, uint8_t g, uint8_t b, uint8_t scale)
 {
-    return led_strip_set_pixel(s_strip, index, scale_u8(r, scale), scale_u8(g, scale),
-                               scale_u8(b, scale));
+    const uint8_t adjusted = (uint8_t)(((uint16_t)scale * s_brightness) / 100u);
+    return led_strip_set_pixel(s_strip, index, scale_u8(r, adjusted), scale_u8(g, adjusted),
+                               scale_u8(b, adjusted));
 }
 
 static esp_err_t set_color(uint8_t index, const led_rgb_t *color, uint8_t level)
@@ -113,9 +120,20 @@ esp_err_t led_status_set_solid_rgb(uint8_t r, uint8_t g, uint8_t b)
 {
     ESP_RETURN_ON_FALSE(s_strip != NULL, ESP_ERR_INVALID_STATE, TAG, "not inited");
     for (int i = 0; i < BOARD_WS2812_COUNT; ++i) {
-        ESP_RETURN_ON_ERROR(led_strip_set_pixel(s_strip, i, r, g, b), TAG, "set_pixel");
+        ESP_RETURN_ON_ERROR(set_rgb((uint8_t)i, r, g, b, 255u), TAG, "set_pixel");
     }
     return led_strip_refresh(s_strip);
+}
+
+esp_err_t led_status_set_brightness(uint8_t percent)
+{
+    s_brightness = percent > 100u ? 100u : percent;
+    return ESP_OK;
+}
+
+uint8_t led_status_get_brightness(void)
+{
+    return s_brightness;
 }
 
 esp_err_t led_status_clear(void)
@@ -137,10 +155,49 @@ void led_status_show_tempo(uint16_t bpm, int64_t now_us)
     s_tempo_preview_until_us = now_us + 450000;
 }
 
+void led_status_show_variation(uint8_t variation, int64_t now_us)
+{
+    s_preview_variation = variation ? 1 : 0;
+    s_variation_preview_until_us = now_us + 520000;
+}
+
+void led_status_set_fill(bool active)
+{
+    s_fill_active = active;
+}
+
 esp_err_t led_status_update(int64_t now_us, uint16_t bpm, bool running)
 {
     ESP_RETURN_ON_FALSE(s_strip != NULL, ESP_ERR_INVALID_STATE, TAG, "not inited");
     ESP_RETURN_ON_ERROR(led_strip_clear(s_strip), TAG, "clear");
+
+    /* ---- Fill: warm/magenta alternating pulse, visible in stopped state too. ---- */
+    if (s_fill_active) {
+        const uint8_t phase = (uint8_t)((now_us / 70000) % 6);
+        for (uint8_t i = 0; i < BOARD_WS2812_COUNT; ++i) {
+            const bool hot = ((i + phase) & 1u) == 0;
+            const led_rgb_t color = hot ? (led_rgb_t){255, 70, 18}
+                                        : (led_rgb_t){220, 24, 145};
+            ESP_RETURN_ON_ERROR(set_color(i, &color, hot ? 42u : 18u), TAG, "fill cue");
+        }
+        return led_strip_refresh(s_strip);
+    }
+
+    /* ---- A/B: directional hand-off cue after S7 or host selection. ---- */
+    if (now_us < s_variation_preview_until_us) {
+        const int64_t remaining = s_variation_preview_until_us - now_us;
+        const uint8_t phase = (uint8_t)((520000 - remaining) / 90000);
+        const uint8_t focus = s_preview_variation ? (uint8_t)(phase % BOARD_WS2812_COUNT)
+                                                  : (uint8_t)(4u - phase % BOARD_WS2812_COUNT);
+        const led_rgb_t cue = s_preview_variation ? (led_rgb_t){220, 35, 165}
+                                                  : (led_rgb_t){0, 175, 165};
+        for (uint8_t i = 0; i < BOARD_WS2812_COUNT; ++i) {
+            ESP_RETURN_ON_ERROR(
+                set_color(i, &cue, i == focus ? LED_CUE_LEVEL : LED_CUE_DIM_LEVEL),
+                TAG, "variation cue");
+        }
+        return led_strip_refresh(s_strip);
+    }
 
     /* ---- BPM preview: speed controls how many colors are emphasized ---- */
     if (now_us < s_tempo_preview_until_us) {
@@ -162,9 +219,11 @@ esp_err_t led_status_update(int64_t now_us, uint16_t bpm, bool running)
     if (!running) {
         for (int i = 0; i < BOARD_WS2812_COUNT; ++i) {
             /* hue 220 = cool blue, faint glow */
+            const uint8_t value =
+                (uint8_t)(((uint16_t)LED_IDLE_LEVEL * s_brightness) / 100u);
             ESP_RETURN_ON_ERROR(
-                led_strip_set_pixel_hsv(s_strip, (uint32_t)i, 220u, 180u, LED_IDLE_LEVEL),
-                TAG, "idle pixel");
+                led_strip_set_pixel_hsv(s_strip, (uint32_t)i, 220u, 180u, value), TAG,
+                "idle pixel");
         }
         return led_strip_refresh(s_strip);
     }

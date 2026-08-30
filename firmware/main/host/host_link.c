@@ -3,14 +3,14 @@
 #include "clock.h"
 #include "pattern.h"
 
+#include "driver/usb_serial_jtag.h"
+#include "driver/usb_serial_jtag_vfs.h"
+#include "esp_check.h"
 #include "esp_log.h"
 
-#include <errno.h>
-#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 static const char *TAG = "host";
 
@@ -18,7 +18,6 @@ static host_link_handlers_t s_handlers;
 static bool s_ready;
 static char s_rx_buf[768];
 static size_t s_rx_len;
-static int s_stdin_flags_set;
 
 static void host_write(const char *line)
 {
@@ -98,11 +97,15 @@ static bool extract_quoted_field(const char *line, const char *key, char *out, s
 
 esp_err_t host_link_init(void)
 {
-    const int flags = fcntl(STDIN_FILENO, F_GETFL, 0);
-    if (flags >= 0) {
-        (void)fcntl(STDIN_FILENO, F_SETFL, flags | O_NONBLOCK);
-        s_stdin_flags_set = 1;
+    if (!usb_serial_jtag_is_driver_installed()) {
+        usb_serial_jtag_driver_config_t config = {
+            .tx_buffer_size = 1024,
+            .rx_buffer_size = 1024,
+        };
+        ESP_RETURN_ON_ERROR(usb_serial_jtag_driver_install(&config), TAG,
+                            "USB Serial/JTAG driver");
     }
+    usb_serial_jtag_vfs_use_driver();
 
     s_ready = true;
     s_rx_len = 0;
@@ -120,7 +123,7 @@ void host_link_send_hello(void)
 {
     host_write(
         "{\"t\":\"hello\",\"v\":2,\"name\":\"EasyInput Beatbox\",\"caps\":[\"drum\",\"pattern\","
-        "\"swing\",\"volume\",\"record\"]}");
+        "\"swing\",\"volume\",\"record\",\"brightness\",\"battery\",\"uptime\",\"storage\"]}");
 }
 
 void host_link_send_start(void)
@@ -175,19 +178,43 @@ void host_link_send_key(uint8_t index, bool down)
 }
 
 void host_link_send_status(uint16_t bpm, bool running, uint8_t beat_in_bar, uint8_t step,
-                           uint32_t bar, uint16_t tick, bool drum_mode, uint8_t volume)
+                           uint32_t bar, uint16_t tick, bool drum_mode, uint8_t volume,
+                           uint8_t brightness, bool battery_valid, uint16_t battery_mv,
+                           uint8_t battery_percent, bool external_power, bool charging,
+                           uint32_t uptime_s)
 {
-    char line[288];
-    snprintf(line, sizeof(line),
-             "{\"t\":\"state\",\"bpm\":%u,\"run\":%d,\"beat\":%u,\"step\":%u,\"bar\":%lu,"
-             "\"tick\":%u,\"swing\":%u,\"var\":%u,\"fill\":%d,\"rev\":%lu,\"click\":%d,"
-             "\"mode\":%u,\"vol\":%u}",
-             (unsigned)bpm, running ? 1 : 0, (unsigned)(beat_in_bar & 0x03),
-             (unsigned)(step & 0x0f), (unsigned long)bar, (unsigned)tick,
-             (unsigned)pattern_swing(), (unsigned)pattern_variation(),
-             pattern_fill_active() ? 1 : 0, (unsigned long)pattern_revision(),
-             pattern_click_enabled() ? 1 : 0, drum_mode ? 1u : 0u,
-             (unsigned)(volume > BEATBOX_VOLUME_MAX ? BEATBOX_VOLUME_MAX : volume));
+    char line[448];
+    if (battery_valid) {
+        snprintf(line, sizeof(line),
+                 "{\"t\":\"state\",\"bpm\":%u,\"run\":%d,\"beat\":%u,\"step\":%u,"
+                 "\"bar\":%lu,\"tick\":%u,\"swing\":%u,\"var\":%u,\"fill\":%d,"
+                 "\"rev\":%lu,\"click\":%d,\"mode\":%u,\"vol\":%u,\"bright\":%u,"
+                 "\"bat_mv\":%u,\"bat_pct\":%u,\"ext_power\":%d,\"charging\":%d,"
+                 "\"uptime_s\":%lu}",
+                 (unsigned)bpm, running ? 1 : 0, (unsigned)(beat_in_bar & 0x03),
+                 (unsigned)(step & 0x0f), (unsigned long)bar, (unsigned)tick,
+                 (unsigned)pattern_swing(), (unsigned)pattern_variation(),
+                 pattern_fill_active() ? 1 : 0, (unsigned long)pattern_revision(),
+                 pattern_click_enabled() ? 1 : 0, drum_mode ? 1u : 0u,
+                 (unsigned)(volume > BEATBOX_VOLUME_MAX ? BEATBOX_VOLUME_MAX : volume),
+                 (unsigned)(brightness > 100u ? 100u : brightness), (unsigned)battery_mv,
+                 (unsigned)(battery_percent > 100u ? 100u : battery_percent),
+                 external_power ? 1 : 0, charging ? 1 : 0, (unsigned long)uptime_s);
+    } else {
+        snprintf(line, sizeof(line),
+                 "{\"t\":\"state\",\"bpm\":%u,\"run\":%d,\"beat\":%u,\"step\":%u,"
+                 "\"bar\":%lu,\"tick\":%u,\"swing\":%u,\"var\":%u,\"fill\":%d,"
+                 "\"rev\":%lu,\"click\":%d,\"mode\":%u,\"vol\":%u,\"bright\":%u,"
+                 "\"ext_power\":%d,\"charging\":%d,\"uptime_s\":%lu}",
+                 (unsigned)bpm, running ? 1 : 0, (unsigned)(beat_in_bar & 0x03),
+                 (unsigned)(step & 0x0f), (unsigned long)bar, (unsigned)tick,
+                 (unsigned)pattern_swing(), (unsigned)pattern_variation(),
+                 pattern_fill_active() ? 1 : 0, (unsigned long)pattern_revision(),
+                 pattern_click_enabled() ? 1 : 0, drum_mode ? 1u : 0u,
+                 (unsigned)(volume > BEATBOX_VOLUME_MAX ? BEATBOX_VOLUME_MAX : volume),
+                 (unsigned)(brightness > 100u ? 100u : brightness),
+                 external_power ? 1 : 0, charging ? 1 : 0, (unsigned long)uptime_s);
+    }
     host_write(line);
 }
 
@@ -319,6 +346,19 @@ static void handle_line(const char *line)
         }
         return;
     }
+    if (strcmp(type, "brightness") == 0 && s_handlers.on_brightness) {
+        long brightness = 100;
+        if (extract_int_field(line, "v", &brightness)) {
+            if (brightness < 0) {
+                brightness = 0;
+            }
+            if (brightness > 100) {
+                brightness = 100;
+            }
+            s_handlers.on_brightness((uint8_t)brightness);
+        }
+        return;
+    }
     if (strcmp(type, "note") == 0 && s_handlers.on_note) {
         long n = 0;
         long v = 127;
@@ -370,18 +410,12 @@ void host_link_poll_rx(void)
 
     char chunk[128];
     while (true) {
-        const ssize_t n = read(STDIN_FILENO, chunk, sizeof(chunk));
-        if (n < 0) {
-            if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                break;
-            }
-            break;
-        }
-        if (n == 0) {
+        const int n = usb_serial_jtag_read_bytes(chunk, sizeof(chunk), 0);
+        if (n <= 0) {
             break;
         }
 
-        for (ssize_t i = 0; i < n; ++i) {
+        for (int i = 0; i < n; ++i) {
             const char c = chunk[i];
             if (c == '\r') {
                 continue;
@@ -402,6 +436,5 @@ void host_link_poll_rx(void)
         }
     }
 
-    (void)s_stdin_flags_set;
     (void)TAG;
 }

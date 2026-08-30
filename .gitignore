@@ -9,6 +9,7 @@ managed_components/
 # Tooling / IDE
 .vscode/
 .idea/
+.understand-anything/
 *.swp
 *.swo
 .DS_Store

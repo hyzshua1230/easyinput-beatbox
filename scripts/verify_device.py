@@ -23,6 +23,7 @@ import serial
 PORT = sys.argv[1]
 BAUD = 115200
 READ_TIMEOUT = 0.05
+WRITE_TIMEOUT = 2.0
 
 
 def send(ser, obj):
@@ -110,8 +111,29 @@ def check_field(ser, cmd, field, expected, label, settle=1.2):
     return ok
 
 
+def check_ack(ser, cmd, expected_cmd, label):
+    send(ser, cmd)
+    frames = collect(ser, 1.5)
+    ack = next(
+        (
+            obj
+            for _, obj in reversed(frames)
+            if obj.get("t") == "ack" and obj.get("cmd") == expected_cmd
+        ),
+        None,
+    )
+    ok = bool(ack and ack.get("ok") == 1)
+    print(f"    {label:<22} -> ack={ack}  {'PASS' if ok else 'FAIL'}")
+    return ok
+
+
 def main():
-    ser = serial.Serial(PORT, BAUD, timeout=READ_TIMEOUT)
+    ser = serial.Serial(
+        PORT,
+        BAUD,
+        timeout=READ_TIMEOUT,
+        write_timeout=WRITE_TIMEOUT,
+    )
     results = []
     try:
         ser.reset_input_buffer()
@@ -149,6 +171,39 @@ def main():
                                                  "vol", 70, "volume=70")))
         results.append(("Volume 100", check_field(ser, {"t": "volume", "v": 100},
                                                   "vol", 100, "volume=100")))
+        results.append(("亮度 20%", check_field(ser, {"t": "brightness", "v": 20},
+                                                "bright", 20, "brightness=20")))
+        results.append(("亮度 100%", check_field(ser, {"t": "brightness", "v": 100},
+                                                 "bright", 100, "brightness=100")))
+
+        print("\n--- 设备遥测 ---")
+        send(ser, {"t": "ping"})
+        first = last_state(collect(ser, 1.5))
+        time.sleep(1.1)
+        second = last_state(collect(ser, 1.5))
+        uptime_first = first.get("uptime_s")
+        uptime_second = second.get("uptime_s")
+        uptime_ok = (
+            isinstance(uptime_first, int)
+            and isinstance(uptime_second, int)
+            and uptime_second > uptime_first
+        )
+        results.append(("Uptime 递增", uptime_ok))
+        print(
+            f"    uptime_s={uptime_first} -> {uptime_second}  "
+            f"{'PASS' if uptime_ok else 'FAIL'}"
+        )
+        print(
+            "    电源状态: "
+            f"ext_power={second.get('ext_power')} charging={second.get('charging')} "
+            f"bat_mv={second.get('bat_mv', '暂不可用')} "
+            f"bat_pct={second.get('bat_pct', '暂不可用')}"
+        )
+
+        print("\n--- 当前作品持久化 ---")
+        results.append(("NVS 保存 ACK", check_ack(
+            ser, {"t": "save"}, "save", "save"
+        )))
 
         print("\n--- Live Pad 鼓音（GM Channel 10）---")
         for name, note in (("Kick", 36), ("Snare", 38), ("Clap", 39),

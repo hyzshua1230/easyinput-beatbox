@@ -40,6 +40,12 @@ extern "C" {
 
 #define BOARD_GPIO_STATUS_LED        42
 
+/* Battery divider and external-power status. */
+#define BOARD_GPIO_SEN_EN             5
+#define BOARD_GPIO_SEN_VBAT           4
+#define BOARD_GPIO_SEN_VIN           40
+#define BOARD_GPIO_SEN_CHRG          39
+
 /* Speaker path: MAX98357A */
 #define BOARD_GPIO_SPK_BCLK          14
 #define BOARD_GPIO_SPK_WS            13
@@ -53,6 +59,9 @@ extern "C" {
 /* Project power policy: settle wait after enabling GPIO8.
  * Board skill marks the hardware minimum as UNKNOWN; qualify on hardware. */
 #define BOARD_PWR_SETTLE_MS          50
+
+/* Project sampling choice; hardware-wide minimum remains unqualified. */
+#define BOARD_BATTERY_SETTLE_MS      10
 
 #ifdef __cplusplus
 }

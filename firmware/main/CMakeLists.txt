@@ -1,8 +1,10 @@
 idf_component_register(
     SRCS
         "main.c"
+        "device_storage.c"
         "board/board_power.c"
         "board/board_keys.c"
+        "board/board_battery.c"
         "ui/led_status.c"
         "audio/audio_click.c"
         "seq/tempo.c"
@@ -20,7 +22,10 @@ idf_component_register(
         esp_driver_pcnt
         esp_driver_gpio
         esp_driver_i2s
+        esp_driver_usb_serial_jtag
+        esp_adc
         esp_timer
+        nvs_flash
         led_strip
     EMBED_FILES
         "audio/samples/kick.raw"

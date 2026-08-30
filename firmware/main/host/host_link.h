@@ -28,7 +28,10 @@ void host_link_send_note(uint8_t note, uint8_t velocity);
 /** Live key feedback for host UI: index 0..7 = S1..S8, down=1/0. */
 void host_link_send_key(uint8_t index, bool down);
 void host_link_send_status(uint16_t bpm, bool running, uint8_t beat_in_bar, uint8_t step,
-                           uint32_t bar, uint16_t tick, bool drum_mode, uint8_t volume);
+                           uint32_t bar, uint16_t tick, bool drum_mode, uint8_t volume,
+                           uint8_t brightness, bool battery_valid, uint16_t battery_mv,
+                           uint8_t battery_percent, bool external_power, bool charging,
+                           uint32_t uptime_s);
 void host_link_send_pattern_dump(void);
 void host_link_send_ack(const char *cmd, bool ok, uint32_t rev);
 void host_link_send_error(const char *cmd, const char *msg);
@@ -42,6 +45,7 @@ typedef void (*host_on_note_fn)(uint8_t note, uint8_t velocity);
 typedef void (*host_on_click_fn)(bool enabled);
 typedef void (*host_on_mode_fn)(bool drum_mode);
 typedef void (*host_on_volume_fn)(uint8_t volume);
+typedef void (*host_on_brightness_fn)(uint8_t brightness);
 typedef void (*host_on_pattern_set_fn)(uint8_t bank, uint32_t rev, const uint8_t *bytes);
 typedef void (*host_on_save_fn)(void);
 typedef void (*host_on_ping_fn)(void);
@@ -58,6 +62,7 @@ typedef struct {
     host_on_click_fn on_click;
     host_on_mode_fn on_mode;
     host_on_volume_fn on_volume;
+    host_on_brightness_fn on_brightness;
     host_on_pattern_set_fn on_pattern_set;
     host_on_save_fn on_save;
     host_on_ping_fn on_ping;

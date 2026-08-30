@@ -29,11 +29,16 @@ void pattern_set_click(bool enabled);
 void pattern_set_fill(bool held);
 /** Request A/B change; applied on the next 16th grid boundary. */
 void pattern_request_variation(uint8_t var);
+/** Apply A/B immediately, used while transport is stopped and when restoring state. */
+void pattern_set_variation_immediate(uint8_t var);
 /** Apply any pending variation when tick is on a 16th grid. */
 void pattern_poll_variation(uint16_t tick_in_bar);
 
 const pattern_bank_t *pattern_active_bank(void);
 const pattern_bank_t *pattern_bank(uint8_t bank);
+void pattern_copy_all(pattern_bank_t out[BEATBOX_BANK_COUNT]);
+esp_err_t pattern_restore_all(const pattern_bank_t banks[BEATBOX_BANK_COUNT],
+                              uint32_t revision, uint8_t swing, bool click);
 
 /**
  * Replace one bank. expected_rev must match current revision (or 0 to force).
