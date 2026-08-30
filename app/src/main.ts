@@ -11,11 +11,19 @@ import {
 } from "lucide";
 import "./styles.css";
 import { DRUM_ICONS, type DrumIconId } from "./drum-icons";
+import {
+  generateGroove,
+  GROOVE_PRESETS,
+  remixTracks,
+  type RemixMode,
+} from "./groove-tools";
 import { BeatboxLink } from "./link";
+import { createMidiFile, downloadMidiFile } from "./midi-file";
 import {
   clearPattern,
   clearTrack,
   overdubStep,
+  setStepVelocity,
   toggleStep,
   type PatternBanks,
 } from "./pattern";
@@ -70,6 +78,11 @@ root.innerHTML = `
         <span class="eyebrow">EasyInput · Performance</span>
       </div>
       <div class="top-actions">
+        <button class="mode-button" id="btnPerformance" type="button">演出模式</button>
+        <div class="device-telemetry" id="deviceTelemetry" hidden>
+          <span id="batteryStatus">电池 —</span>
+          <span id="uptimeStatus">运行 —</span>
+        </div>
         <button class="connect-button" id="btnConnect" type="button" aria-label="连接设备">
           <span class="dot" id="connDot"></span>
           <span id="connLabel">连接设备</span>
@@ -162,6 +175,19 @@ root.innerHTML = `
         </div>
       </div>
 
+      <div class="tempo-control" id="brightnessControl" hidden>
+        <div class="tempo-labels">
+          <span>灯光亮度</span>
+          <span id="brightnessValue">100%</span>
+        </div>
+        <div class="slider-row">
+          <span>0</span>
+          <input id="brightnessSlider" type="range" min="0" max="100" step="1" value="100"
+                 aria-label="灯光亮度" disabled />
+          <span>100</span>
+        </div>
+      </div>
+
       <div class="error" id="err" hidden></div>
     </section>
 
@@ -202,6 +228,47 @@ root.innerHTML = `
         <p class="pattern-status" id="patternStatus">PATTERN A</p>
       </div>
 
+      <div class="creator-tools">
+        <div class="tool-card preset-card">
+          <div class="tool-card-head">
+            <span>作品预设</span>
+            <small>加载后可继续编辑</small>
+          </div>
+          <div class="tool-row">
+            <select id="presetSelect" aria-label="节奏预设"></select>
+            <button type="button" class="tool-btn" id="btnLoadPreset">加载</button>
+            <button type="button" class="tool-btn primary" id="btnSaveDevice" disabled>保存到设备</button>
+          </div>
+          <p class="tool-hint" id="presetHint">选择一套节奏作为作品起点。</p>
+        </div>
+
+        <div class="tool-card ai-card">
+          <div class="tool-card-head">
+            <span>智能节奏助手</span>
+            <small>离线规则引擎 · 无需网络</small>
+          </div>
+          <div class="ai-compose">
+            <input id="aiPrompt" type="text"
+                   placeholder="例如：112 BPM 轻快 City Pop，B 段更有推进感" />
+            <button type="button" class="tool-btn primary" id="btnGenerate">生成 A/B/Fill</button>
+          </div>
+          <p class="tool-hint" id="aiResult">输入风格、速度、密度或情绪。</p>
+        </div>
+
+        <div class="tool-card remix-card">
+          <div class="tool-card-head">
+            <span>一键 Remix</span>
+            <small>作用于当前 A/B/Fill</small>
+          </div>
+          <div class="tool-row">
+            <button type="button" class="tool-btn remix-btn" data-remix="humanize">Humanize</button>
+            <button type="button" class="tool-btn remix-btn" data-remix="energy">提升能量</button>
+            <button type="button" class="tool-btn remix-btn" data-remix="simplify">精简</button>
+            <button type="button" class="tool-btn" id="btnMidiExport">导出 MIDI</button>
+          </div>
+        </div>
+      </div>
+
       <div class="pads-matrix" id="pads" aria-label="4×2 实体键位"></div>
 
       <div class="seq-wrap">
@@ -213,6 +280,11 @@ root.innerHTML = `
       </div>
 
       <div class="seq-footer">
+        <label class="velocity-editor">
+          <span>力度 <strong id="velocityValue">110</strong></span>
+          <input id="velocitySlider" type="range" min="1" max="127" value="110"
+                 aria-label="当前音符力度" />
+        </label>
         <div class="footer-left">
           <button type="button" class="ghost-btn" id="btnImport" disabled title="导入 Pattern JSON">
             <i data-lucide="upload"></i>
@@ -301,6 +373,10 @@ for (let t = 0; t < TRACK_LABELS.length; t++) {
 const els = {
   connDot: root.querySelector<HTMLElement>("#connDot")!,
   connLabel: root.querySelector<HTMLElement>("#connLabel")!,
+  btnPerformance: root.querySelector<HTMLButtonElement>("#btnPerformance")!,
+  deviceTelemetry: root.querySelector<HTMLElement>("#deviceTelemetry")!,
+  batteryStatus: root.querySelector<HTMLElement>("#batteryStatus")!,
+  uptimeStatus: root.querySelector<HTMLElement>("#uptimeStatus")!,
   bpm: root.querySelector<HTMLElement>("#bpm")!,
   tempoValue: root.querySelector<HTMLElement>("#tempoValue")!,
   tempoSlider: root.querySelector<HTMLInputElement>("#tempoSlider")!,
@@ -308,6 +384,9 @@ const els = {
   swingSlider: root.querySelector<HTMLInputElement>("#swingSlider")!,
   volumeValue: root.querySelector<HTMLElement>("#volumeValue")!,
   volumeSlider: root.querySelector<HTMLInputElement>("#volumeSlider")!,
+  brightnessControl: root.querySelector<HTMLElement>("#brightnessControl")!,
+  brightnessValue: root.querySelector<HTMLElement>("#brightnessValue")!,
+  brightnessSlider: root.querySelector<HTMLInputElement>("#brightnessSlider")!,
   beatLabel: root.querySelector<HTMLElement>("#beatLabel")!,
   beats: [...root.querySelectorAll<HTMLElement>(".beat-slice")],
   btnTransport: root.querySelector<HTMLButtonElement>("#btnTransport")!,
@@ -327,26 +406,51 @@ const els = {
   importFile: root.querySelector<HTMLInputElement>("#importFile")!,
   btnClearTrack: root.querySelector<HTMLButtonElement>("#btnClearTrack")!,
   btnClearPattern: root.querySelector<HTMLButtonElement>("#btnClearPattern")!,
+  presetSelect: root.querySelector<HTMLSelectElement>("#presetSelect")!,
+  btnLoadPreset: root.querySelector<HTMLButtonElement>("#btnLoadPreset")!,
+  btnSaveDevice: root.querySelector<HTMLButtonElement>("#btnSaveDevice")!,
+  presetHint: root.querySelector<HTMLElement>("#presetHint")!,
+  aiPrompt: root.querySelector<HTMLInputElement>("#aiPrompt")!,
+  btnGenerate: root.querySelector<HTMLButtonElement>("#btnGenerate")!,
+  aiResult: root.querySelector<HTMLElement>("#aiResult")!,
+  remixButtons: [...root.querySelectorAll<HTMLButtonElement>(".remix-btn")],
+  btnMidiExport: root.querySelector<HTMLButtonElement>("#btnMidiExport")!,
+  velocitySlider: root.querySelector<HTMLInputElement>("#velocitySlider")!,
+  velocityValue: root.querySelector<HTMLElement>("#velocityValue")!,
   pads: [...root.querySelectorAll<HTMLButtonElement>(".pad")],
   stepHeads: [...root.querySelectorAll<HTMLElement>(".step-head")],
   trackLabels: [...root.querySelectorAll<HTMLButtonElement>(".track-select")],
 };
+
+for (const preset of GROOVE_PRESETS) {
+  const option = document.createElement("option");
+  option.value = preset.id;
+  option.textContent = `${preset.name} · ${preset.bpm} BPM`;
+  els.presetSelect.appendChild(option);
+}
 
 let lastBeatIndex = -1;
 let lastStep = -1;
 let sliderDragging = false;
 let swingDragging = false;
 let volumeDragging = false;
+let brightnessDragging = false;
 let pendingSliderBpm: number | null = null;
 let pendingSliderVolume: number | null = null;
+let pendingSliderBrightness: number | null = null;
 let sliderFrame = 0;
 let volumeFrame = 0;
+let brightnessFrame = 0;
 let editBank: 0 | 1 | 2 = 0;
 let selectedTrack = 0;
+let selectedStep = 0;
+let selectedVelocity = 110;
+let performanceMode = false;
 let undoStack: PatternBanks[] = [];
 let recording = false;
 let prevKeysDown = [false, false, false, false, false, false, false, false];
 let prevRunning = false;
+let prevVariation = 0;
 let statusFlashTimer = 0;
 
 function flashPatternStatus() {
@@ -357,6 +461,27 @@ function flashPatternStatus() {
   statusFlashTimer = window.setTimeout(() => {
     els.patternStatus.classList.remove("flash");
   }, 700);
+}
+
+function formatUptime(totalSeconds: number | null): string {
+  if (totalSeconds == null) return "运行 —";
+  const seconds = Math.max(0, Math.floor(totalSeconds));
+  const days = Math.floor(seconds / 86400);
+  const hours = Math.floor((seconds % 86400) / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  if (days > 0) return `运行 ${days}天 ${hours}小时`;
+  if (hours > 0) return `运行 ${hours}小时 ${minutes}分`;
+  return `运行 ${minutes}分`;
+}
+
+function formatBattery(
+  percent: number | null,
+  externalPower: boolean | null,
+  charging: boolean | null,
+): string {
+  const level = percent == null ? "—" : `${percent}%`;
+  if (externalPower) return charging ? `充电中 ${level}` : `外接电源 ${level}`;
+  return `电池 ${level}`;
 }
 
 function currentTracks(pattern: PatternBanks) {
@@ -454,10 +579,13 @@ function renderPatternGrid() {
     for (let step = 0; step < 16; step++) {
       const cell = stepButtons[t][step];
       const vel = tracks[t][step];
-      /* Binary UI: on/off only. Velocity still drives audio, not cell opacity. */
       cell.classList.toggle("on", vel > 0);
       cell.classList.toggle("playhead", s.running && s.step === step);
-      cell.style.removeProperty("--vel");
+      cell.classList.toggle("selected", t === selectedTrack && step === selectedStep);
+      cell.style.setProperty("--vel", String(Math.max(0.16, vel / 127)));
+      cell.title = vel > 0
+        ? `${TRACK_LABELS[t]} · Step ${step + 1} · 力度 ${vel}`
+        : `${TRACK_LABELS[t]} · Step ${step + 1} · 关闭`;
       cell.disabled = !s.connected;
     }
   }
@@ -496,6 +624,25 @@ function render() {
   if (!volumeDragging) els.volumeSlider.value = String(s.volume);
   els.volumeSlider.style.setProperty("--value", `${(s.volume / 127) * 100}%`);
 
+  const brightnessSupported = s.caps.includes("brightness");
+  const batterySupported = s.caps.includes("battery");
+  const uptimeSupported = s.caps.includes("uptime");
+  els.brightnessControl.hidden = !brightnessSupported;
+  els.brightnessValue.textContent = `${s.brightness}%`;
+  if (!brightnessDragging) els.brightnessSlider.value = String(s.brightness);
+  els.brightnessSlider.style.setProperty("--value", `${s.brightness}%`);
+  els.deviceTelemetry.hidden = !s.connected || (!batterySupported && !uptimeSupported);
+  els.batteryStatus.hidden = !batterySupported;
+  els.uptimeStatus.hidden = !uptimeSupported;
+  els.batteryStatus.textContent = formatBattery(
+    s.batteryPercent,
+    s.externalPower,
+    s.charging,
+  );
+  els.batteryStatus.title =
+    s.batteryMv == null ? "电池电压暂不可用" : `估算电压 ${s.batteryMv} mV`;
+  els.uptimeStatus.textContent = formatUptime(s.uptimeSeconds);
+
   els.beatLabel.textContent = s.running ? `${s.beatInBar + 1} / 4 · step ${s.step + 1}` : "— / 4";
 
   for (const el of els.beats) {
@@ -509,6 +656,7 @@ function render() {
   els.tempoSlider.disabled = !ready;
   els.swingSlider.disabled = !ready;
   els.volumeSlider.disabled = !ready;
+  els.brightnessSlider.disabled = !ready || !brightnessSupported;
   els.metroEnable.disabled = !ready;
   els.drumEnable.disabled = !ready;
   if (document.activeElement !== els.metroEnable) {
@@ -561,6 +709,19 @@ function render() {
   els.btnBankFill.classList.toggle("audition", s.fill && !recording);
   els.btnBankFill.disabled = !ready || recording;
   els.patternStatus.textContent = patternStatusText(editBank, recording);
+  els.btnSaveDevice.disabled = !ready || !s.caps.includes("storage");
+  if (s.saveState === "pending") els.presetHint.textContent = "正在保存到设备…";
+  else if (s.saveState === "saved") els.presetHint.textContent = "当前作品已保存到设备。";
+  else if (s.saveState === "error") els.presetHint.textContent = "设备保存失败，请重试。";
+  els.btnLoadPreset.disabled = !ready;
+  els.btnGenerate.disabled = !ready;
+  els.btnMidiExport.disabled = !ready;
+  for (const button of els.remixButtons) button.disabled = !ready;
+  els.btnPerformance.textContent = performanceMode ? "返回编辑" : "演出模式";
+  root.classList.toggle("performance-mode", performanceMode);
+  els.velocityValue.textContent = String(selectedVelocity);
+  els.velocitySlider.value = String(selectedVelocity);
+  els.velocitySlider.style.setProperty("--value", `${(selectedVelocity / 127) * 100}%`);
 
   if (s.step !== lastStep) {
     lastStep = s.step;
@@ -598,6 +759,11 @@ function mutatePattern(mutator: (pattern: PatternBanks) => PatternBanks) {
 
 let keyFlashTimer = 0;
 link.subscribe((s) => {
+  if (s.variation !== prevVariation && editBank < 2 && !recording) {
+    editBank = s.variation ? 1 : 0;
+  }
+  prevVariation = s.variation;
+
   if (s.running && s.beatInBar !== lastBeatIndex) {
     lastBeatIndex = s.beatInBar;
     const active = els.beats[s.beatInBar];
@@ -702,6 +868,33 @@ const finishVolume = () => {
 els.volumeSlider.addEventListener("change", finishVolume);
 els.volumeSlider.addEventListener("pointerup", finishVolume);
 
+function queueSliderBrightness(brightness: number) {
+  pendingSliderBrightness = brightness;
+  els.brightnessValue.textContent = `${brightness}%`;
+  els.brightnessSlider.style.setProperty("--value", `${brightness}%`);
+  if (brightnessFrame) return;
+  brightnessFrame = requestAnimationFrame(() => {
+    brightnessFrame = 0;
+    if (pendingSliderBrightness != null) {
+      link.sendBrightness(pendingSliderBrightness);
+      pendingSliderBrightness = null;
+    }
+  });
+}
+
+els.brightnessSlider.addEventListener("pointerdown", () => {
+  brightnessDragging = true;
+});
+els.brightnessSlider.addEventListener("input", () => {
+  queueSliderBrightness(Number(els.brightnessSlider.value));
+});
+const finishBrightness = () => {
+  brightnessDragging = false;
+  queueSliderBrightness(Number(els.brightnessSlider.value));
+};
+els.brightnessSlider.addEventListener("change", finishBrightness);
+els.brightnessSlider.addEventListener("pointerup", finishBrightness);
+
 els.btnConnect.addEventListener("click", () => {
   const action = link.getState().connected ? link.disconnect() : link.requestPort();
   action
@@ -773,6 +966,83 @@ els.btnClearTrack.addEventListener("click", () => {
 });
 els.btnClearPattern.addEventListener("click", () => {
   mutatePattern((p) => withCurrentTracks(p, clearPattern(currentTracks(p))));
+});
+
+els.btnPerformance.addEventListener("click", () => {
+  performanceMode = !performanceMode;
+  render();
+});
+
+els.presetSelect.addEventListener("change", () => {
+  const preset = GROOVE_PRESETS.find((item) => item.id === els.presetSelect.value);
+  els.presetHint.textContent = preset?.description ?? "";
+});
+
+els.btnLoadPreset.addEventListener("click", () => {
+  const preset = GROOVE_PRESETS.find((item) => item.id === els.presetSelect.value);
+  if (!preset || !link.getState().connected) return;
+  pushUndo(link.getState().pattern);
+  link.setLocalPatternAll(structuredClone(preset.pattern));
+  link.sendBpm(preset.bpm);
+  link.sendSwing(preset.swing);
+  link.sendMode(true);
+  els.presetHint.textContent = `${preset.description} · 已同步 ${preset.bpm} BPM`;
+});
+
+els.btnSaveDevice.addEventListener("click", () => {
+  link.sendSave();
+});
+
+els.btnGenerate.addEventListener("click", () => {
+  if (!link.getState().connected) return;
+  const generated = generateGroove(els.aiPrompt.value);
+  pushUndo(link.getState().pattern);
+  link.setLocalPatternAll(generated.pattern);
+  link.sendBpm(generated.bpm);
+  link.sendSwing(generated.swing);
+  link.sendMode(true);
+  els.aiResult.textContent =
+    `${generated.explanation} 当前设置 ${generated.bpm} BPM / Swing ${generated.swing}%。`;
+});
+
+els.aiPrompt.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") els.btnGenerate.click();
+});
+
+for (const button of els.remixButtons) {
+  button.addEventListener("click", () => {
+    const mode = button.dataset.remix as RemixMode;
+    mutatePattern((pattern) => withCurrentTracks(pattern, remixTracks(currentTracks(pattern), mode)));
+    els.aiResult.textContent =
+      mode === "humanize"
+        ? "已加入可重复的力度微差。"
+        : mode === "energy"
+          ? "已增强当前段落的 Kick、踩镲与收尾。"
+          : "已保留强拍骨架并降低密度。";
+  });
+}
+
+els.btnMidiExport.addEventListener("click", () => {
+  const state = link.getState();
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+  downloadMidiFile(
+    `easyinput-beatbox-${stamp}.mid`,
+    createMidiFile(state.pattern, state.bpm, state.swing),
+  );
+});
+
+els.velocitySlider.addEventListener("input", () => {
+  selectedVelocity = Number(els.velocitySlider.value);
+  els.velocityValue.textContent = String(selectedVelocity);
+  const tracks = currentTracks(link.getState().pattern);
+  if (tracks[selectedTrack]?.[selectedStep] > 0) {
+    mutatePattern((pattern) =>
+      withCurrentTracks(
+        pattern,
+        setStepVelocity(currentTracks(pattern), selectedTrack, selectedStep, selectedVelocity),
+      ),
+    );
+  }
 });
 
 els.btnExport.addEventListener("click", () => {
@@ -880,8 +1150,49 @@ seqGrid.addEventListener("click", (ev) => {
   const track = Number(target.dataset.track);
   const step = Number(target.dataset.step);
   selectedTrack = track;
-  mutatePattern((p) => withCurrentTracks(p, toggleStep(currentTracks(p), track, step)));
+  selectedStep = step;
+  const current = currentTracks(link.getState().pattern)[track][step];
+  if (current > 0) selectedVelocity = current;
+  mutatePattern((p) =>
+    withCurrentTracks(p, toggleStep(currentTracks(p), track, step, selectedVelocity)),
+  );
 });
+
+seqGrid.addEventListener("contextmenu", (ev) => {
+  const target = ev.target as HTMLElement;
+  if (!target.classList.contains("step-cell")) return;
+  ev.preventDefault();
+  const track = Number(target.dataset.track);
+  const step = Number(target.dataset.step);
+  selectedTrack = track;
+  selectedStep = step;
+  const current = currentTracks(link.getState().pattern)[track][step];
+  const next = current === 0 ? 40 : current < 60 ? 75 : current < 95 ? 110 : current < 120 ? 127 : 0;
+  selectedVelocity = next || 110;
+  mutatePattern((pattern) =>
+    withCurrentTracks(pattern, setStepVelocity(currentTracks(pattern), track, step, next)),
+  );
+});
+
+seqGrid.addEventListener(
+  "wheel",
+  (ev) => {
+    const target = ev.target as HTMLElement;
+    if (!target.classList.contains("step-cell")) return;
+    ev.preventDefault();
+    const track = Number(target.dataset.track);
+    const step = Number(target.dataset.step);
+    const current = currentTracks(link.getState().pattern)[track][step] || selectedVelocity;
+    const next = Math.max(1, Math.min(127, current + (ev.deltaY < 0 ? 5 : -5)));
+    selectedTrack = track;
+    selectedStep = step;
+    selectedVelocity = next;
+    mutatePattern((pattern) =>
+      withCurrentTracks(pattern, setStepVelocity(currentTracks(pattern), track, step, next)),
+    );
+  },
+  { passive: false },
+);
 
 window.addEventListener("keydown", (ev) => {
   if (ev.target instanceof HTMLInputElement || ev.target instanceof HTMLTextAreaElement) return;

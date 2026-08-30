@@ -32,6 +32,11 @@ EasyInput Beatbox 不是一个把按键事件发送给电脑后才发声的控�
 - 网页端节拍器面板、实体键位映射、16 步编辑器、Pattern JSON 导入与导出。
 - 网页 REC 叠录：边播边打，把演奏量化写入当前 A/B Pattern，而不是录制麦克风音频。
 - USB Serial 双向同步、自动重连、Pattern revision 冲突处理。
+- 网页可调总音量与五彩灯光亮度；设备状态回读是最终真值。
+- 网页显示估算电池电量、外部供电/充电状态与本次开机时长。
+- 当前作品可保存到设备 NVS，重新上电后恢复 A/B/Fill、BPM、Swing、音量和亮度。
+- 五套参赛预设、离线智能节奏助手、一键 Remix、Velocity 力度编辑和标准 MIDI 导出。
+- 编辑模式与全屏演出模式；S7 切换 A/B 和按住 Fill 均有专属灯光反馈。
 - MIDI Clock、运输控制和 GM Channel 10 语义映射；当前传输层仍是易调试的 JSON Lines。
 
 ## 系统架构
@@ -122,7 +127,7 @@ bash scripts/idf.sh -p COM6 flash
 python scripts/verify_device.py COM6
 ```
 
-脚本会通过 USB Serial 驱动板子，逐档核对 60 / 120 / 180 / 240 BPM 的实际拍点间隔，并检查 A/B、Fill、Swing、Click、Volume 与 Stop。
+脚本会通过 USB Serial 驱动板子，逐档核对 60 / 120 / 180 / 240 BPM 的实际拍点间隔，并检查 A/B、Fill、Swing、Click、Volume、灯光亮度、开机时长与 Stop，同时打印电池和供电遥测。串口写入设置了超时，设备未消费主机命令时会明确失败，不会无限等待。持久化需额外执行“保存 → 完整断电上电 → 状态回读”的人工闭环。
 
 两个容易踩的坑，脚本已经处理，改动验证逻辑时要注意：
 

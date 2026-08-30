@@ -1,17 +1,20 @@
 import {
   applyLocalBpmDraft,
+  applyLocalBrightnessDraft,
   applyLocalPattern,
   applyLocalVolumeDraft,
   clearBpmDraft,
+  clearBrightnessDraft,
   clearVolumeDraft,
   createInitialState,
   markConnecting,
   markDisconnected,
+  markSavePending,
   reduceHostLine,
   type DeviceState,
 } from "./device-store";
 import { bankHex, type PatternBanks } from "./pattern";
-import { clampBpm, clampSwing, clampVolume } from "./protocol";
+import { clampBpm, clampBrightness, clampSwing, clampVolume } from "./protocol";
 
 export type { DeviceState as BeatboxState };
 
@@ -331,6 +334,13 @@ export class BeatboxLink {
     window.setTimeout(() => this.patch((s) => clearVolumeDraft(s)), 400);
   }
 
+  sendBrightness(brightness: number) {
+    const v = clampBrightness(brightness);
+    this.patch((s) => applyLocalBrightnessDraft(s, v));
+    void this.writeLine(`{"t":"brightness","v":${v}}`);
+    window.setTimeout(() => this.patch((s) => clearBrightnessDraft(s)), 400);
+  }
+
   requestPattern() {
     void this.writeLine('{"t":"pattern_get"}');
   }
@@ -341,6 +351,7 @@ export class BeatboxLink {
     this.pendingCommitBank = bank;
     if (this.commitTimer != null) window.clearTimeout(this.commitTimer);
     this.commitTimer = window.setTimeout(() => {
+      this.commitTimer = null;
       const target = this.pendingCommitBank ?? 0;
       this.pendingCommitBank = null;
       this.commitPatternBank(target);
@@ -353,6 +364,7 @@ export class BeatboxLink {
     if (this.commitTimer != null) window.clearTimeout(this.commitTimer);
     this.pendingCommitBank = null;
     this.commitTimer = window.setTimeout(() => {
+      this.commitTimer = null;
       this.commitPatternBank(0);
       this.commitPatternBank(1);
       this.commitPatternBank(2);
@@ -369,6 +381,11 @@ export class BeatboxLink {
   }
 
   sendSave() {
+    this.patch((s) => markSavePending(s));
+    if (this.commitTimer != null) {
+      window.setTimeout(() => void this.writeLine('{"t":"save"}'), 320);
+      return;
+    }
     void this.writeLine('{"t":"save"}');
   }
 }

@@ -6,6 +6,7 @@ import {
 } from "./pattern";
 import {
   clampBpm,
+  clampBrightness,
   clampSwing,
   clampVolume,
   decodePatternHex,
@@ -52,9 +53,17 @@ export type DeviceState = {
   drumMode: boolean;
   volume: number;
   volumeDraft: number | null;
+  brightness: number;
+  brightnessDraft: number | null;
+  batteryMv: number | null;
+  batteryPercent: number | null;
+  externalPower: boolean | null;
+  charging: boolean | null;
+  uptimeSeconds: number | null;
   revision: number;
   pattern: PatternBanks;
   patternDirty: boolean;
+  saveState: "idle" | "pending" | "saved" | "error";
   lastError: string | null;
   updatedAt: number;
   lastPadNote: number | null;
@@ -87,9 +96,17 @@ export function createInitialState(): DeviceState {
     drumMode: false,
     volume: 100,
     volumeDraft: null,
+    brightness: 100,
+    brightnessDraft: null,
+    batteryMv: null,
+    batteryPercent: null,
+    externalPower: null,
+    charging: null,
+    uptimeSeconds: null,
     revision: 1,
     pattern: createEmptyBanks(1),
     patternDirty: false,
+    saveState: "idle",
     lastError: null,
     updatedAt: Date.now(),
     lastPadNote: null,
@@ -142,6 +159,12 @@ export function reduceHostMessage(state: DeviceState, msg: HostInbound): DeviceS
       const ignoreBpm = state.bpmDraft != null && state.bpmDraft !== bpm;
       const volume = msg.vol != null ? clampVolume(msg.vol) : state.volume;
       const ignoreVolume = state.volumeDraft != null && state.volumeDraft !== volume;
+      const brightness =
+        msg.bright != null ? clampBrightness(msg.bright) : state.brightness;
+      const ignoreBrightness =
+        state.brightnessDraft != null && state.brightnessDraft !== brightness;
+      const hasBattery = state.caps.includes("battery");
+      const hasUptime = state.caps.includes("uptime");
       return {
         ...state,
         connected: true,
@@ -161,6 +184,29 @@ export function reduceHostMessage(state: DeviceState, msg: HostInbound): DeviceS
         drumMode: msg.mode != null ? !!msg.mode : state.drumMode,
         volume: ignoreVolume ? state.volume : volume,
         volumeDraft: ignoreVolume ? state.volumeDraft : null,
+        brightness: ignoreBrightness ? state.brightness : brightness,
+        brightnessDraft: ignoreBrightness ? state.brightnessDraft : null,
+        batteryMv:
+          msg.bat_mv != null
+            ? Math.max(0, Math.round(msg.bat_mv))
+            : hasBattery
+              ? null
+              : state.batteryMv,
+        batteryPercent:
+          msg.bat_pct != null
+            ? Math.max(0, Math.min(100, Math.round(msg.bat_pct)))
+            : hasBattery
+              ? null
+              : state.batteryPercent,
+        externalPower:
+          msg.ext_power != null ? !!msg.ext_power : hasBattery ? null : state.externalPower,
+        charging: msg.charging != null ? !!msg.charging : hasBattery ? null : state.charging,
+        uptimeSeconds:
+          msg.uptime_s != null
+            ? Math.max(0, Math.round(msg.uptime_s))
+            : hasUptime
+              ? null
+              : state.uptimeSeconds,
         revision: msg.rev ?? state.revision,
         updatedAt: now,
       };
@@ -211,6 +257,13 @@ export function reduceHostMessage(state: DeviceState, msg: HostInbound): DeviceS
       };
     }
     case "ack":
+      if (msg.cmd === "save") {
+        return {
+          ...state,
+          saveState: msg.ok ? "saved" : "error",
+          updatedAt: now,
+        };
+      }
       if (msg.cmd === "pattern_set" && msg.ok) {
         return {
           ...state,
@@ -224,6 +277,7 @@ export function reduceHostMessage(state: DeviceState, msg: HostInbound): DeviceS
     case "error":
       return {
         ...state,
+        saveState: msg.cmd === "save" ? "error" : state.saveState,
         lastError: msg.msg ?? msg.cmd ?? "error",
         updatedAt: now,
       };
@@ -265,6 +319,7 @@ export function markConnecting(state: DeviceState): DeviceState {
     link: "serial",
     deviceName: "EasyInput Beatbox",
     patternDirty: false,
+    saveState: "idle",
     updatedAt: Date.now(),
   };
 }
@@ -279,6 +334,12 @@ export function markDisconnected(state: DeviceState, label = "未连接"): Devic
     running: false,
     bpmDraft: null,
     volumeDraft: null,
+    brightnessDraft: null,
+    batteryMv: null,
+    batteryPercent: null,
+    externalPower: null,
+    charging: null,
+    uptimeSeconds: null,
     patternDirty: false,
     updatedAt: Date.now(),
   };
@@ -302,6 +363,15 @@ export function clearVolumeDraft(state: DeviceState): DeviceState {
   return { ...state, volumeDraft: null, updatedAt: Date.now() };
 }
 
+export function applyLocalBrightnessDraft(state: DeviceState, brightness: number): DeviceState {
+  const v = clampBrightness(brightness);
+  return { ...state, brightness: v, brightnessDraft: v, updatedAt: Date.now() };
+}
+
+export function clearBrightnessDraft(state: DeviceState): DeviceState {
+  return { ...state, brightnessDraft: null, updatedAt: Date.now() };
+}
+
 export function applyLocalPattern(state: DeviceState, pattern: PatternBanks): DeviceState {
   return {
     ...state,
@@ -309,4 +379,8 @@ export function applyLocalPattern(state: DeviceState, pattern: PatternBanks): De
     patternDirty: true,
     updatedAt: Date.now(),
   };
+}
+
+export function markSavePending(state: DeviceState): DeviceState {
+  return { ...state, saveState: "pending", updatedAt: Date.now() };
 }

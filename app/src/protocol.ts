@@ -6,6 +6,8 @@ export const SWING_MIN = 50;
 export const SWING_MAX = 75;
 export const VOLUME_MIN = 0;
 export const VOLUME_MAX = 127;
+export const BRIGHTNESS_MIN = 0;
+export const BRIGHTNESS_MAX = 100;
 export const STEPS = 16;
 export const TRACKS = 6;
 export const PPQN_INTERNAL = 96;
@@ -52,6 +54,12 @@ export type HostInbound =
       click?: number;
       mode?: number;
       vol?: number;
+      bright?: number;
+      bat_mv?: number;
+      bat_pct?: number;
+      ext_power?: number;
+      charging?: number;
+      uptime_s?: number;
     }
   | { t: "beat"; accent: number; beat: number; step?: number }
   | { t: "position"; bar: number; step: number; beat: number; tick: number; accent?: number }
@@ -75,6 +83,10 @@ export function clampSwing(swing: number): number {
 
 export function clampVolume(volume: number): number {
   return Math.max(VOLUME_MIN, Math.min(VOLUME_MAX, Math.round(volume)));
+}
+
+export function clampBrightness(brightness: number): number {
+  return Math.max(BRIGHTNESS_MIN, Math.min(BRIGHTNESS_MAX, Math.round(brightness)));
 }
 
 export function parseHostLine(line: string): HostInbound | null {

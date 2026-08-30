@@ -32,8 +32,8 @@ UTF-8，一行一条 JSON，`\n` 结尾。非 `{` 开头的行忽略（兼容偶
 
 | 消息 | 含义 |
 | --- | --- |
-| `{"t":"hello","v":2,"name":"EasyInput Beatbox","caps":["drum","pattern","swing","volume","record"]}` | 身份与能力 |
-| `{"t":"state","bpm":120,"run":0,"beat":0,"step":0,"bar":0,"tick":0,"swing":50,"var":0,"fill":0,"rev":1,"click":1,"mode":0,"vol":100}` | 完整状态快照（约 2 Hz + 事件） |
+| `{"t":"hello","v":2,"name":"EasyInput Beatbox","caps":["drum","pattern","swing","volume","record","brightness","battery","uptime","storage"]}` | 身份与能力 |
+| `{"t":"state","bpm":120,"run":0,"beat":0,"step":0,"bar":0,"tick":0,"swing":50,"var":0,"fill":0,"rev":1,"click":1,"mode":0,"vol":100,"bright":40,"bat_mv":4012,"bat_pct":81,"ext_power":1,"charging":0,"uptime_s":3725}` | 完整状态快照（约 2 Hz + 事件） |
 | `{"t":"position","bar":0,"step":0,"beat":0,"tick":0,"accent":1}` | 步进位置（播放中） |
 | `{"t":"beat","accent":1,"beat":0,"step":0}` | 四分拍点（v1 兼容；含 step0–15） |
 | `{"t":"note","n":36,"v":127}` | 实时打击（Live Pad / 序列触发回显） |
@@ -54,7 +54,13 @@ UTF-8，一行一条 JSON，`\n` 结尾。非 `{` 开头的行忽略（兼容偶
 - `rev`：Pattern 修订号，仅用于显示与同步排序；设备采用最后写入者生效，不向用户暴露冲突
 - `mode`：鼓机层开关，`0` 关 / `1` 开；上电默认 `0`（可与节拍器同时开）
 - `vol`：总音量 `0..127`（默认 `100`）
+- `bright`：WS2812 全局亮度 `0..100`（默认 `100`）；只缩放动画输出，不关闭共享外设电源
 - `click`：节拍器 click 层开关，与鼓机层独立；上电默认 `1`
+- `bat_mv`：估算电池电压，单位 mV；ADC 校准不可用或读数无效时省略
+- `bat_pct`：依据锂电电压曲线估算的 `0..100` 百分比，不是精密电量计读数；无有效电压时省略
+- `ext_power`：`0/1`，是否检测到外部供电
+- `charging`：`0/1`，是否处于充电状态；只有 `ext_power=1` 时才可能为 `1`
+- `uptime_s`：本次启动后的秒数
 - `p` / `a` / `b` / `f`：`6 × 16 = 96` 字节，按轨串联（Kick / Snare / CHH / OHH / Clap / Rim），每字节 velocity `0`=关、`1..127`=开
 
 ### Host → Device
@@ -72,9 +78,10 @@ UTF-8，一行一条 JSON，`\n` 结尾。非 `{` 开头的行忽略（兼容偶
 | `{"t":"click","v":1}` | 启用/关闭节拍器 click 层 |
 | `{"t":"mode","v":0}` | 启用/关闭鼓机 Pattern 层 |
 | `{"t":"volume","v":100}` | 设置总音量（0–127） |
+| `{"t":"brightness","v":40}` | 设置全局灯光亮度（0–100） |
 | `{"t":"pattern_get"}` | 请求 `pattern_dump` |
 | `{"t":"pattern_set","bank":0,"rev":1,"p":"<192 hex>"}` | 写入单 bank；设备采用最后写入者生效 |
-| `{"t":"save"}` | 请求将 Pattern 标记为已保存（MVP：bump rev + ack；NVS 后续） |
+| `{"t":"save"}` | 将 A/B/Fill、BPM、Swing、音量、亮度和播放层设置持久化到 NVS |
 | `{"t":"record","v":1}` | 主机叠录武装：`1` 时锁定 S7 / S8 / 编码器启停；`0` 解除 |
 | `{"t":"ping"}` | 请求 `hello` + 紧随 `state` + `pattern_dump` |
 
@@ -94,6 +101,14 @@ UTF-8，一行一条 JSON，`\n` 结尾。非 `{` 开头的行忽略（兼容偶
 2. 之后插拔可自动重连（`navigator.serial.getPorts()`）
 3. 仅在收到合法 `hello` + `state` 后进入 `synced`
 4. Pattern 编辑使用本地 draft + `rev` 提交；冲突时以设备权威并提示用户
+
+能力兼容规则：
+
+- 客户端根据 `hello.caps` 显示新功能；旧固件没有对应 capability 时隐藏亮度和遥测界面。
+- 只有声明 `storage` capability 时才启用“保存到设备”；保存结果使用既有 `ack.cmd=save`。
+- `state` 是设备权威状态。亮度和音量滑块可先显示本地预览，随后以设备回传值确认。
+- `bat_mv` / `bat_pct` 是可选字段；缺失代表当前电池采样不可用，客户端必须显示 `—`，不能沿用旧值。
+- 断开设备后，电池、供电、充电和开机时长全部清空。
 
 ## 与 MIDI 的对应
 

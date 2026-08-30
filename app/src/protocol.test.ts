@@ -4,7 +4,9 @@ import {
   reduceHostLine,
   reduceHostMessage,
   applyLocalBpmDraft,
+  applyLocalBrightnessDraft,
   applyLocalPattern,
+  markSavePending,
 } from "./device-store";
 import { createEmptyBanks, overdubStep } from "./pattern";
 import {
@@ -14,6 +16,7 @@ import {
 } from "./pattern-io";
 import {
   clampBpm,
+  clampBrightness,
   decodePatternHex,
   encodePatternHex,
   emptyTracks,
@@ -35,6 +38,12 @@ describe("protocol helpers", () => {
     expect(clampBpm(40)).toBe(60);
     expect(clampBpm(300)).toBe(240);
     expect(clampBpm(128.4)).toBe(128);
+  });
+
+  it("clamps brightness to protocol range", () => {
+    expect(clampBrightness(-10)).toBe(0);
+    expect(clampBrightness(45.6)).toBe(46);
+    expect(clampBrightness(180)).toBe(100);
   });
 
   it("parses valid lines and ignores junk", () => {
@@ -69,6 +78,67 @@ describe("device store", () => {
     s = reduceHostMessage(s, { t: "state", bpm: 120, run: 0, beat: 0 });
     expect(s.bpm).toBe(140);
     expect(s.bpmDraft).toBe(140);
+  });
+
+  it("coordinates brightness and telemetry through capability state", () => {
+    let s = createInitialState();
+    s = reduceHostMessage(s, {
+      t: "hello",
+      v: 2,
+      caps: ["brightness", "battery", "uptime"],
+    });
+    s = applyLocalBrightnessDraft(s, 35);
+    s = reduceHostMessage(s, {
+      t: "state",
+      bpm: 120,
+      run: 0,
+      beat: 0,
+      bright: 100,
+      bat_mv: 3970,
+      bat_pct: 76,
+      ext_power: 1,
+      charging: 1,
+      uptime_s: 3725,
+    });
+    expect(s.brightness).toBe(35);
+    expect(s.brightnessDraft).toBe(35);
+    expect(s.batteryMv).toBe(3970);
+    expect(s.batteryPercent).toBe(76);
+    expect(s.externalPower).toBe(true);
+    expect(s.charging).toBe(true);
+    expect(s.uptimeSeconds).toBe(3725);
+  });
+
+  it("clears unavailable battery readings for capable firmware", () => {
+    let s = createInitialState();
+    s = reduceHostMessage(s, { t: "hello", caps: ["battery"] });
+    s = reduceHostMessage(s, {
+      t: "state",
+      bpm: 120,
+      run: 0,
+      beat: 0,
+      bat_mv: 3900,
+      bat_pct: 65,
+      ext_power: 0,
+      charging: 0,
+    });
+    s = reduceHostMessage(s, {
+      t: "state",
+      bpm: 120,
+      run: 0,
+      beat: 0,
+      ext_power: 0,
+      charging: 0,
+    });
+    expect(s.batteryMv).toBeNull();
+    expect(s.batteryPercent).toBeNull();
+  });
+
+  it("tracks NVS save acknowledgement", () => {
+    let s = markSavePending(createInitialState());
+    expect(s.saveState).toBe("pending");
+    s = reduceHostMessage(s, { t: "ack", cmd: "save", ok: 1, rev: 3 });
+    expect(s.saveState).toBe("saved");
   });
 
   it("applies per-bank pattern without conflict UI", () => {
