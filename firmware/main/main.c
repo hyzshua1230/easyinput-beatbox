@@ -12,6 +12,8 @@
 #include "host_link.h"
 #include "led_status.h"
 #include "nvs.h"
+#include "web_server.h"
+#include "wifi_manager.h"
 #include "pattern.h"
 #include "quick_settings.h"
 #include "tempo.h"
@@ -490,6 +492,16 @@ void app_main(void)
     device_controls_init(s_storage_ready, s_audio_ready, s_startup_project.volume,
                          send_status);
 
+    const esp_err_t wifi_err = wifi_manager_start();
+    if (wifi_err == ESP_OK) {
+        const esp_err_t web_err = web_server_start();
+        if (web_err != ESP_OK) {
+            ESP_LOGW(TAG, "WebSocket server unavailable: %s", esp_err_to_name(web_err));
+        }
+    } else {
+        ESP_LOGW(TAG, "SoftAP unavailable: %s", esp_err_to_name(wifi_err));
+    }
+
     ESP_ERROR_CHECK(led_status_set_solid_rgb(0, 18, 0));
     vTaskDelay(pdMS_TO_TICKS(300));
     ESP_ERROR_CHECK(led_status_clear());
@@ -497,7 +509,7 @@ void app_main(void)
     host_link_send_hello();
     host_link_send_pattern_dump();
     send_status();
-    ESP_LOGI(TAG, "Ready. Pads=S1-6, S7=A/B|Fill-hold, Play=enc/S8, USB=Serial v2");
+    ESP_LOGI(TAG, "Ready. Pads=S1-6, S7=A/B|Fill-hold, Play=enc/S8, USB=Serial v2, Wi-Fi=/ws");
 
     int64_t last_status_us = 0;
     int64_t last_hello_us = 0;

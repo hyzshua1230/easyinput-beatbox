@@ -15,30 +15,34 @@ import {
 } from "./device-store";
 import { bankHex, type PatternBanks } from "./pattern";
 import { clampBpm, clampBrightness, clampSwing, clampVolume } from "./protocol";
+import {
+  DEFAULT_WIFI_WS_URL,
+  SerialTransport,
+  WebSocketTransport,
+  type DeviceTransport,
+  type TransportStatus,
+} from "./transport";
 
 export type { DeviceState as BeatboxState };
 
 type Listener = (state: DeviceState) => void;
 
-const ESPRESSIF_VID = 0x303a;
-
 export class BeatboxLink {
   private listeners = new Set<Listener>();
   private state: DeviceState = createInitialState();
-  private port: SerialPort | null = null;
-  private reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
-  private writer: WritableStreamDefaultWriter<Uint8Array> | null = null;
-  private readLoopActive = false;
-  private rxText = "";
-  private encoder = new TextEncoder();
-  private decoder = new TextDecoder();
+  private readonly serial = new SerialTransport();
+  private readonly wifi = new WebSocketTransport();
+  private activeTransport: DeviceTransport | null = null;
   private reconnectTimer: number | null = null;
   private userDisconnected = false;
-  private openPromise: Promise<void> | null = null;
-  private closePromise: Promise<void> | null = null;
   private staleTimer: number | null = null;
   private commitTimer: number | null = null;
   private pendingCommitBank: 0 | 1 | 2 | null = null;
+
+  constructor() {
+    this.bindTransport(this.serial);
+    this.bindTransport(this.wifi);
+  }
 
   getState() {
     return this.state;
@@ -63,8 +67,10 @@ export class BeatboxLink {
     if (!("serial" in navigator)) {
       throw new Error("当前浏览器不支持 Web Serial。请使用 Chrome / Edge，并允许串口权限。");
     }
+    this.userDisconnected = false;
+    await this.activateTransport(this.serial);
     this.scheduleAutoReconnect();
-    await this.tryExistingPorts();
+    await this.serial.connectExisting();
   }
 
   async requestPort() {
@@ -72,100 +78,42 @@ export class BeatboxLink {
       throw new Error("当前浏览器不支持 Web Serial。");
     }
     this.userDisconnected = false;
-    const port = await navigator.serial.requestPort({
-      filters: [{ usbVendorId: ESPRESSIF_VID }],
-    });
-    await this.openPort(port);
+    await this.activateTransport(this.serial);
+    this.scheduleAutoReconnect();
+    await this.serial.requestPort();
+  }
+
+  async connectWifi(url = DEFAULT_WIFI_WS_URL) {
+    this.userDisconnected = false;
+    await this.activateTransport(this.wifi);
+    await this.wifi.connect(url);
   }
 
   async disconnect() {
     this.userDisconnected = true;
-    try {
-      await this.openPromise;
-    } catch {
-      /* 打开失败后仍继续清理 */
-    }
-    await this.closePort();
+    await this.activeTransport?.disconnect();
+    this.activeTransport = null;
     this.patch((s) => markDisconnected(s, "未连接"));
   }
 
   private scheduleAutoReconnect() {
     if (this.reconnectTimer != null) return;
     this.reconnectTimer = window.setInterval(() => {
-      if (!this.state.connected && !this.userDisconnected) {
-        void this.tryExistingPorts();
+      if (
+        this.activeTransport === this.serial &&
+        !this.state.connected &&
+        !this.userDisconnected
+      ) {
+        void this.serial.connectExisting();
       }
     }, 1500);
   }
 
-  private async tryExistingPorts() {
-    if (
-      this.userDisconnected ||
-      this.state.connected ||
-      this.readLoopActive ||
-      this.openPromise
-    ) {
-      return;
-    }
-    const ports = await navigator.serial.getPorts();
-    for (const port of ports) {
-      const info = port.getInfo();
-      if (info.usbVendorId != null && info.usbVendorId !== ESPRESSIF_VID) continue;
-      try {
-        await this.openPort(port);
-        return;
-      } catch {
-        /* try next */
-      }
-    }
-    if (!this.state.connected) {
-      this.patch((s) => markDisconnected(s, "等待设备…点击「连接」授权串口"));
-    }
-  }
-
-  private async openPort(port: SerialPort) {
-    const previousOpen = this.openPromise;
-    const operation = (async () => {
-      if (previousOpen) {
-        try {
-          await previousOpen;
-        } catch {
-          /* 前一次失败不阻止本次连接 */
-        }
-      }
-
-      if (this.port === port && (this.state.connected || this.readLoopActive)) return;
-      await this.doOpenPort(port);
-    })();
-
-    this.openPromise = operation;
-    try {
-      await operation;
-    } finally {
-      if (this.openPromise === operation) this.openPromise = null;
-    }
-  }
-
-  private async doOpenPort(port: SerialPort) {
-    await this.closePort();
-    this.port = port;
-
-    try {
-      await port.open({ baudRate: 115200 });
-      this.writer = port.writable?.getWriter() ?? null;
-      this.reader = port.readable?.getReader() ?? null;
-      const reader = this.reader;
-      this.readLoopActive = true;
-      this.rxText = "";
-
-      this.patch((s) => markConnecting(s));
-      void this.writeLine('{"t":"ping"}');
-      if (reader) void this.readLoop(reader, port);
-      this.armStaleWatch();
-    } catch (error) {
-      if (this.port === port) await this.closePort();
-      throw error;
-    }
+  private async activateTransport(transport: DeviceTransport) {
+    if (this.activeTransport === transport) return;
+    const previous = this.activeTransport;
+    this.activeTransport = transport;
+    await previous?.disconnect();
   }
 
   private armStaleWatch() {
@@ -178,95 +126,31 @@ export class BeatboxLink {
     }, 1000);
   }
 
-  private async closePort() {
-    if (this.closePromise) {
-      await this.closePromise;
-      return;
-    }
-
-    const operation = this.doClosePort();
-    this.closePromise = operation;
-    try {
-      await operation;
-    } finally {
-      if (this.closePromise === operation) this.closePromise = null;
-    }
+  private bindTransport(transport: DeviceTransport) {
+    transport.onMessage((message) => {
+      if (this.activeTransport !== transport) return;
+      this.patch((s) => reduceHostLine(s, message, transport.kind));
+    });
+    transport.onStatus((status, reason) => this.onTransportStatus(transport, status, reason));
   }
 
-  private async doClosePort() {
-    this.readLoopActive = false;
-    const reader = this.reader;
-    const writer = this.writer;
-    const port = this.port;
-    this.reader = null;
-    this.writer = null;
-    this.port = null;
-    try {
-      await reader?.cancel();
-    } catch {
-      /* ignore */
-    }
-    try {
-      reader?.releaseLock();
-    } catch {
-      /* ignore */
-    }
-    try {
-      writer?.releaseLock();
-    } catch {
-      /* ignore */
-    }
-    try {
-      await port?.close();
-    } catch {
-      /* ignore */
-    }
-  }
-
-  private async readLoop(
-    reader: ReadableStreamDefaultReader<Uint8Array>,
-    port: SerialPort,
+  private onTransportStatus(
+    transport: DeviceTransport,
+    status: TransportStatus,
+    reason?: string,
   ) {
-    try {
-      while (this.readLoopActive && this.reader === reader && this.port === port) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        if (this.reader !== reader || this.port !== port) break;
-        if (!value) continue;
-        this.rxText += this.decoder.decode(value, { stream: true });
-        let nl: number;
-        while ((nl = this.rxText.indexOf("\n")) >= 0) {
-          const line = this.rxText.slice(0, nl).trim();
-          this.rxText = this.rxText.slice(nl + 1);
-          if (line) this.onLine(line);
-        }
-      }
-    } catch {
-      /* disconnect */
-    } finally {
-      if (this.reader !== reader || this.port !== port) return;
-      this.readLoopActive = false;
-      this.patch((s) =>
-        markDisconnected(s, this.userDisconnected ? "未连接" : "已断开，正在重连…"),
-      );
-      await this.closePort();
+    if (this.activeTransport !== transport) return;
+    if (status === "connected" || status === "connecting") {
+      this.patch((s) => markConnecting(s, transport.kind));
+      this.armStaleWatch();
+      if (status === "connected") void this.writeLine('{"t":"ping"}');
+    } else {
+      this.patch((s) => markDisconnected(s, reason ?? "未连接"));
     }
-  }
-
-  private onLine(line: string) {
-    this.patch((s) => reduceHostLine(s, line));
   }
 
   private async writeLine(line: string) {
-    const writer = this.writer;
-    if (!writer) return;
-    try {
-      await writer.write(this.encoder.encode(line + "\n"));
-    } catch {
-      if (this.writer !== writer) return;
-      this.patch((s) => markDisconnected(s, "写入失败，正在重连…"));
-      void this.closePort();
-    }
+    await this.activeTransport?.send(line);
   }
 
   sendStart() {

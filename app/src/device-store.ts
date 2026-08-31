@@ -35,7 +35,7 @@ export type DeviceState = {
   sync: SyncStatus;
   connected: boolean;
   deviceName: string;
-  link: "none" | "serial" | "midi";
+  link: "none" | "serial" | "wifi" | "midi";
   protocolVersion: number;
   caps: string[];
   bpm: number;
@@ -138,7 +138,11 @@ function applyPatternBank(state: DeviceState, bank: number, rev: number, hex: st
   };
 }
 
-export function reduceHostMessage(state: DeviceState, msg: HostInbound): DeviceState {
+export function reduceHostMessage(
+  state: DeviceState,
+  msg: HostInbound,
+  link: "serial" | "wifi" = "serial",
+): DeviceState {
   const now = Date.now();
   switch (msg.t) {
     case "hello": {
@@ -146,7 +150,7 @@ export function reduceHostMessage(state: DeviceState, msg: HostInbound): DeviceS
       return {
         ...state,
         connected: true,
-        link: "serial",
+        link,
         deviceName: name,
         protocolVersion: msg.v ?? 1,
         caps: msg.caps ?? [],
@@ -305,18 +309,25 @@ export function reduceHostMessage(state: DeviceState, msg: HostInbound): DeviceS
   }
 }
 
-export function reduceHostLine(state: DeviceState, line: string): DeviceState {
+export function reduceHostLine(
+  state: DeviceState,
+  line: string,
+  link: "serial" | "wifi" = "serial",
+): DeviceState {
   const msg = parseHostLine(line);
   if (!msg) return state;
-  return reduceHostMessage(state, msg);
+  return reduceHostMessage(state, msg, link);
 }
 
-export function markConnecting(state: DeviceState): DeviceState {
+export function markConnecting(
+  state: DeviceState,
+  link: "serial" | "wifi" = "serial",
+): DeviceState {
   return {
     ...state,
     connected: true,
     sync: "connecting",
-    link: "serial",
+    link,
     deviceName: "EasyInput Beatbox",
     patternDirty: false,
     saveState: "idle",
