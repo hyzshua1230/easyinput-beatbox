@@ -2,8 +2,8 @@
 
 ## 结论
 
-对这套板子，**当前主链路是 USB-Serial/JTAG + Web Serial**。  
-消息是**领域命令/事件**；它们可以映射到 MIDI 语义（见 `midi-protocol.md`），但 JSON 本身不是 MIDI 字节流。
+对这套板子，**v1.1 MVP 提供 USB-Serial/JTAG + Web Serial 和 Wi-Fi SoftAP + WebSocket 两条链路**。
+两条链路共享 Host Protocol、Command Dispatcher、设备状态和广播逻辑。消息是**领域命令/事件**；它们可以映射到 MIDI 语义（见 `midi-protocol.md`），但 JSON 本身不是 MIDI 字节流。
 
 为什么不先上 USB MIDI class device：
 
@@ -24,7 +24,14 @@
 
 ## 帧格式
 
-UTF-8，一行一条 JSON，`\n` 结尾。非 `{` 开头的行忽略（兼容偶发日志）。
+USB 使用 UTF-8 JSON Lines，一行一条 JSON，`\n` 结尾；非 `{` 开头的行忽略（兼容偶发日志）。WebSocket 使用 UTF-8 TEXT frame，一个 frame 对应一个完整 JSON message，不附加换行。
+
+| 传输 | endpoint / 设备侧入口 | session 上限 | 接收限制 |
+| --- | --- | ---: | --- |
+| USB Serial/JTAG | USB Serial 驱动 | 1 | JSON Lines，单条 2 KB |
+| Wi-Fi SoftAP | `ws://192.168.4.1/ws` | 4 | TEXT frame，单帧 2 KB |
+
+WebSocket 接收路径只做有界 frame 接收并进入统一 `host_protocol_receive(session, data, len)` 队列；命令回调在设备主循环中执行，避免 HTTP 任务直接阻塞音频或 NVS。状态变化使用统一 `host_broadcast` 广播到当前在线 session，多个客户端同时写入时采用 Last Writer Wins。
 
 协议版本：`hello.v = 2`。v1 客户端仍可读 `state` / `beat` / `start` / `stop`。
 
@@ -95,12 +102,15 @@ UTF-8，一行一条 JSON，`\n` 结尾。非 `{` 开头的行忽略（兼容偶
 
 ## 配套 UI
 
-`app/` 使用 Web Serial：
+`app/` 使用 `DeviceTransport` 抽象，提供 `SerialTransport` 和 `WebSocketTransport`：
 
-1. 首次点击「连接」，授权 Espressif（VID `0x303A`）串口
-2. 之后插拔可自动重连（`navigator.serial.getPorts()`）
-3. 仅在收到合法 `hello` + `state` 后进入 `synced`
-4. Pattern 编辑使用本地 draft + `rev` 提交；冲突时以设备权威并提示用户
+1. USB 首次点击「USB 连接」，授权 Espressif（VID `0x303A`）串口；之后插拔可自动重连
+2. Wi-Fi 连接到 `EasyInput-XXXX` 热点后，使用 `ws://192.168.4.1/ws` 连接
+3. WebSocket 断线采用 0.5 / 1 / 2 / 4 / 8 / 10 秒指数退避并带轻微 jitter；重连后发送 `ping` 请求重新同步
+4. 仅在收到合法 `hello` + `state` 后进入 `synced`
+5. Pattern 编辑使用本地 draft + `rev` 提交；冲突时以设备权威并提示用户
+
+当前限制：SoftAP-only、开发测试密码、无认证/租约、无 BLE/STA/mDNS/OTA/TLS/WSS。后续阶段再加入 BLE provisioning 和 STA。
 
 能力兼容规则：
 

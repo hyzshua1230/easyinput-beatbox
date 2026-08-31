@@ -172,8 +172,31 @@ html:not(.electron-shell) .brand {
 
 .top-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
+}
+
+.wifi-connect {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.wifi-url {
+  min-height: 42px;
+  width: 178px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  color: var(--muted);
+  background: var(--panel-raised);
+  font: 0.65rem var(--mono);
+}
+
+.wifi-url:focus {
+  outline: 2px solid rgba(255, 106, 50, 0.35);
+  outline-offset: 1px;
 }
 
 .device-telemetry {
@@ -1228,6 +1251,20 @@ input[type="range"]:disabled {
   .connect-button {
     max-width: 46vw;
     padding: 0 12px;
+  }
+
+  .wifi-connect {
+    max-width: 100%;
+  }
+
+  .wifi-url {
+    width: min(48vw, 178px);
+    min-height: 36px;
+  }
+
+  .wifi-button {
+    min-height: 36px;
+    padding: 0 10px;
   }
 
   .device-telemetry {

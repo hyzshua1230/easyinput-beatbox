@@ -83,9 +83,14 @@ root.innerHTML = `
           <span id="batteryStatus">电池 —</span>
           <span id="uptimeStatus">运行 —</span>
         </div>
+        <div class="wifi-connect">
+          <input class="wifi-url" id="wifiUrl" type="text" value="ws://192.168.4.1/ws"
+                 aria-label="Wi-Fi WebSocket 地址" spellcheck="false" />
+          <button class="connect-button wifi-button" id="btnWifi" type="button">Wi-Fi 连接</button>
+        </div>
         <button class="connect-button" id="btnConnect" type="button" aria-label="连接设备">
           <span class="dot" id="connDot"></span>
-          <span id="connLabel">连接设备</span>
+          <span id="connLabel">USB 连接</span>
         </button>
       </div>
     </div>
@@ -420,6 +425,8 @@ const els = {
   pads: [...root.querySelectorAll<HTMLButtonElement>(".pad")],
   stepHeads: [...root.querySelectorAll<HTMLElement>(".step-head")],
   trackLabels: [...root.querySelectorAll<HTMLButtonElement>(".track-select")],
+  wifiUrl: root.querySelector<HTMLInputElement>("#wifiUrl")!,
+  btnWifi: root.querySelector<HTMLButtonElement>("#btnWifi")!,
 };
 
 for (const preset of GROOVE_PRESETS) {
@@ -596,20 +603,27 @@ function renderPatternGrid() {
 
 function render() {
   const s = link.getState();
+  const usbConnected = s.connected && s.link === "serial";
+  const wifiConnected = s.connected && s.link === "wifi";
   els.connDot.classList.toggle("on", s.connected && s.sync !== "stale");
   els.connDot.classList.toggle("stale", s.sync === "stale");
-  els.btnConnect.classList.toggle("connected", s.connected);
+  els.btnConnect.classList.toggle("connected", usbConnected);
   els.btnConnect.classList.toggle("stale", s.sync === "stale");
+  els.btnWifi.classList.toggle("connected", wifiConnected);
+  els.btnWifi.classList.toggle("stale", wifiConnected && s.sync === "stale");
+  const transportLabel = s.link === "wifi" ? "Wi-Fi" : "USB";
   const syncText = !s.connected
-    ? "连接设备"
+    ? "未连接"
     : s.sync === "connecting"
       ? "同步中…"
       : s.sync === "stale"
-        ? `${s.deviceName} · 延迟`
-        : `${s.deviceName} · 断开`;
+        ? `${s.deviceName} · ${transportLabel} · 延迟`
+        : `${s.deviceName} · ${transportLabel}`;
   els.connLabel.textContent = syncText;
-  els.btnConnect.ariaLabel = s.connected ? "断开设备" : "连接设备";
-  els.btnConnect.title = s.connected ? "点击断开" : "点击连接";
+  els.btnConnect.ariaLabel = usbConnected ? "断开 USB" : "连接 USB";
+  els.btnConnect.title = usbConnected ? "点击断开 USB" : "点击连接 USB";
+  els.btnWifi.textContent = wifiConnected ? "断开 Wi-Fi" : "Wi-Fi 连接";
+  els.btnWifi.ariaLabel = wifiConnected ? "断开 Wi-Fi" : "连接 Wi-Fi";
 
   els.bpm.textContent = String(s.bpm);
   els.tempoValue.textContent = `${s.bpm} BPM`;
@@ -896,13 +910,29 @@ els.brightnessSlider.addEventListener("change", finishBrightness);
 els.brightnessSlider.addEventListener("pointerup", finishBrightness);
 
 els.btnConnect.addEventListener("click", () => {
-  const action = link.getState().connected ? link.disconnect() : link.requestPort();
+  const action = link.getState().connected && link.getState().link === "serial"
+    ? link.disconnect()
+    : link.requestPort();
   action
     .then(() => {
       els.err.hidden = true;
     })
     .catch((e: Error) => {
       if (e.name === "NotFoundError") return;
+      els.err.hidden = false;
+      els.err.textContent = e.message;
+    });
+});
+
+els.btnWifi.addEventListener("click", () => {
+  const action = link.getState().connected && link.getState().link === "wifi"
+    ? link.disconnect()
+    : link.connectWifi(els.wifiUrl.value.trim());
+  action
+    .then(() => {
+      els.err.hidden = true;
+    })
+    .catch((e: Error) => {
       els.err.hidden = false;
       els.err.textContent = e.message;
     });

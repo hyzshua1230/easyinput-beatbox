@@ -12,6 +12,13 @@ idf_component_register(
         "seq/pattern.c"
         "seq/sequencer.c"
         "host/host_link.c"
+        "host/host_protocol.c"
+        "host/host_session.c"
+        "host/transport_manager.c"
+        "host/transport_usb.c"
+        "host/transport_websocket.c"
+        "network/wifi_manager.c"
+        "network/web_server.c"
     INCLUDE_DIRS
         "."
         "board"
@@ -19,14 +26,19 @@ idf_component_register(
         "seq"
         "ui"
         "host"
+        "network"
         "control"
     REQUIRES
         esp_driver_pcnt
         esp_driver_gpio
         esp_driver_i2s
         esp_driver_usb_serial_jtag
+        esp_event
         esp_adc
+        esp_http_server
+        esp_netif
         esp_timer
+        esp_wifi
         nvs_flash
         led_strip
     EMBED_FILES

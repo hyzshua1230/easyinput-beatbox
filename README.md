@@ -32,6 +32,7 @@ EasyInput Beatbox 不是一个把按键事件发送给电脑后才发声的控�
 - 网页端节拍器面板、实体键位映射、16 步编辑器、Pattern JSON 导入与导出。
 - 网页 REC 叠录：边播边打，把演奏量化写入当前 A/B Pattern，而不是录制麦克风音频。
 - USB Serial 双向同步、自动重连、Pattern revision 冲突处理。
+- Wi-Fi SoftAP + WebSocket 双向同步；USB 与 Wi-Fi 共用 Host Protocol、设备状态和广播路径。
 - 网页可调总音量与五彩灯光亮度；设备状态回读是最终真值。
 - 网页显示估算电池电量、外部供电/充电状态与本次开机时长。
 - 当前作品可保存到设备 NVS，重新上电后恢复 A/B/Fill、BPM、Swing、音量和亮度。
@@ -49,7 +50,33 @@ EasyInput Beatbox 不是一个把按键事件发送给电脑后才发声的控�
 - **电脑端**：展示状态、编辑 Pattern、控制录音武装、导入导出数据。
 - **LED 与 USB**：消费时间轴事件用于显示和同步，不反过来驱动音频时序。
 
-当前使用 **USB Serial + Web Serial** 作为稳定主通道。消息表达的是音符、运输、BPM、Pattern 和位置等领域语义，可以映射为 MIDI，但 JSON 消息本身并不是 MIDI 字节。
+当前提供 **USB Serial + Web Serial** 和 **Wi-Fi SoftAP + WebSocket** 两条主机通道。两条通道共用同一套 Host Protocol、Command Dispatcher、设备状态和广播逻辑；USB 仍使用 JSON Lines，WebSocket 使用“一帧一个完整 JSON”。消息表达的是音符、运输、BPM、Pattern 和位置等领域语义，可以映射为 MIDI，但 JSON 消息本身并不是 MIDI 字节。
+
+### v1.1 Dual Transport MVP
+
+```text
+                         EasyInput Beatbox · ESP32-S3
+                                      │
+       ┌──────────────────────────────┴──────────────────────────────┐
+       │                     Device Core / State                      │
+       │  Audio + Pattern + LED + NVS  ← 统一 Command Dispatcher      │
+       └──────────────────────────────┬──────────────────────────────┘
+                                      │
+                         Host Protocol / Session Pool
+                          hello · state · beat · ack · error
+                         ┌────────────┴────────────┐
+                         │                         │
+              USB Serial/JTAG                 Wi-Fi SoftAP
+              JSON Lines                      HTTP /ws
+              1 session                       4 sessions
+                         │                         │
+                    Web Serial                  WebSocket
+                         └────────────┬────────────┘
+                                      │
+                                  Web UI
+```
+
+USB 与 Wi-Fi 的命令最终都进入同一个协议队列，再由设备主循环调用现有控制层；网络回调只负责接收有界消息和排队，不直接执行音频或 NVS 操作。状态变化通过统一广播同时发送给在线 USB 和 WebSocket session，冲突策略为 Last Writer Wins。
 
 ## 硬件交互
 
@@ -148,6 +175,17 @@ pnpm dev
 
 使用 Chrome 或 Edge 打开终端显示的本地地址，点击“连接设备”，并在串口授权窗口中选择 Espressif 设备。应用收到设备的 `hello` 与 `state` 后进入同步状态。
 
+### Wi-Fi SoftAP / WebSocket
+
+固件启动后会创建一个基于设备 MAC 后四位的热点，例如 `EasyInput-3A7F`，因此不同设备不会共用同一个 SSID。当前 MVP 使用开发测试密码 `EasyInput123!`，固件不会把密码写入日志；后续 provisioning 阶段会替换这段固定配置。
+
+1. 给开发板供电，等待热点出现。
+2. 电脑或手机连接 `EasyInput-XXXX` 热点。
+3. 打开网页应用，在右上角 Wi-Fi 地址中保留或填写 `ws://192.168.4.1/ws`，点击“Wi-Fi 连接”。
+4. 收到 `hello` 与 `state` 后即可使用 BPM、播放/停止、音量、亮度和其他现有协议功能。
+
+WebSocket endpoint 是 `GET /ws`。普通消息最大 2 KB；每个 TEXT frame 必须是一个完整 JSON message。当前最多同时连接 4 个 WebSocket 客户端，USB session 独立保留。MVP 仅启用 SoftAP，不包含 BLE 配网、Wi-Fi STA、mDNS、Recovery AP、OTA、TLS/WSS 或 controller lease。
+
 运行网页测试：
 
 ```bash
@@ -202,8 +240,10 @@ easyinput-beatbox/
 │       ├── audio/     I2S、click、采样播放与混音
 │       ├── seq/       时钟、Pattern 与音序器
 │       ├── ui/        RGB 状态显示
-│       └── host/      USB Serial 主机协议
-├── app/               Vite + Web Serial 网页应用
+│       ├── control/   Quick Settings 与统一设备参数控制
+│       ├── host/      Host Protocol、session 与 USB/WebSocket transports
+│       └── network/   SoftAP 与 HTTP server
+├── app/               Vite + Web Serial/WebSocket 网页应用
 ├── desktop/           Electron 桌面封装
 ├── assets/samples/    鼓组采样资源
 ├── docs/              产品、协议与课程文档
@@ -229,6 +269,8 @@ pnpm test
 ```
 
 静态检查通过不等于真机验收完成。发声、灯光、60/120/240 BPM、Swing、长时间漂移、USB 插拔和 Pattern 同步仍应在真实硬件上验证。
+
+v1.1 的新增网络路径仍需重点人工验收：热点 SSID 唯一性、手机/电脑连接、WebSocket 单通道命令、USB ↔ Wi-Fi 双向状态同步，以及 Wi-Fi 流量下 240 BPM 的无 reset、无明显漂移和无音频卡顿。
 
 ## AI / Agent 协作
 
