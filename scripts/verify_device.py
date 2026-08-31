@@ -20,7 +20,8 @@ from collections import Counter
 
 import serial
 
-PORT = sys.argv[1]
+PORT = sys.argv[1] if len(sys.argv) > 1 else ""
+MODE = sys.argv[2] if len(sys.argv) > 2 else ""
 BAUD = 115200
 READ_TIMEOUT = 0.05
 WRITE_TIMEOUT = 2.0
@@ -127,6 +128,62 @@ def check_ack(ser, cmd, expected_cmd, label):
     return ok
 
 
+def check_save_rejected_while_running(ser):
+    send(ser, {"t": "save"})
+    frames = collect(ser, 1.5)
+    ack = next(
+        (
+            obj
+            for _, obj in reversed(frames)
+            if obj.get("t") == "ack" and obj.get("cmd") == "save"
+        ),
+        None,
+    )
+    error = next(
+        (
+            obj
+            for _, obj in reversed(frames)
+            if obj.get("t") == "error" and obj.get("cmd") == "save"
+        ),
+        None,
+    )
+    ok = bool(
+        ack
+        and ack.get("ok") == 0
+        and error
+        and error.get("msg") == "transport_running"
+    )
+    print(f"    播放中拒绝 save         -> ack={ack} error={error}  {'PASS' if ok else 'FAIL'}")
+    return ok
+
+
+def check_saved_preferences():
+    ser = serial.Serial(
+        PORT,
+        BAUD,
+        timeout=READ_TIMEOUT,
+        write_timeout=WRITE_TIMEOUT,
+    )
+    try:
+        ser.reset_input_buffer()
+        time.sleep(0.8)
+        send(ser, {"t": "ping"})
+        state = last_state(collect(ser, 2.0))
+        ok = (
+            state.get("run") == 0
+            and state.get("vol") == 75
+            and state.get("bright") == 25
+        )
+        print(f"=== EasyInput Beatbox 断电恢复验证 ({PORT}) ===")
+        print(
+            f"    run={state.get('run')} vol={state.get('vol')} "
+            f"bright={state.get('bright')}  {'PASS' if ok else 'FAIL'}"
+        )
+        return 0 if ok else 1
+    finally:
+        ser.close()
+
+
 def main():
     ser = serial.Serial(
         PORT,
@@ -200,10 +257,8 @@ def main():
             f"bat_pct={second.get('bat_pct', '暂不可用')}"
         )
 
-        print("\n--- 当前作品持久化 ---")
-        results.append(("NVS 保存 ACK", check_ack(
-            ser, {"t": "save"}, "save", "save"
-        )))
+        print("\n--- 播放期间禁止写 NVS ---")
+        results.append(("播放中拒绝保存", check_save_rejected_while_running(ser)))
 
         print("\n--- Live Pad 鼓音（GM Channel 10）---")
         for name, note in (("Kick", 36), ("Snare", 38), ("Clap", 39),
@@ -221,14 +276,50 @@ def main():
         results.append(("Stop", ok))
         print(f"    run={st.get('run')}  {'PASS' if ok else 'FAIL'}")
 
+        print("\n--- 当前作品持久化（仅停止状态允许）---")
+        results.append(("NVS 保存 ACK", check_ack(
+            ser, {"t": "save"}, "save", "save"
+        )))
+
+        print("\n--- Quick Settings 共享 RAM 状态 / 自动保存等待窗口 ---")
+        results.append(("共享音量状态", check_field(
+            ser, {"t": "volume", "v": 75}, "vol", 75, "volume=75"
+        )))
+        results.append(("共享亮度状态", check_field(
+            ser, {"t": "brightness", "v": 25}, "bright", 25, "brightness=25"
+        )))
+        time.sleep(2.2)
+        send(ser, {"t": "ping"})
+        delayed = last_state(collect(ser, 1.5))
+        delayed_ok = delayed.get("run") == 0 and delayed.get("vol") == 75 and delayed.get("bright") == 25
+        results.append(("停止后 RAM 状态", delayed_ok))
+        print(
+            f"    run={delayed.get('run')} vol={delayed.get('vol')} "
+            f"bright={delayed.get('bright')}  {'PASS' if delayed_ok else 'FAIL'}"
+        )
+        print(
+            "    请完整断电再上电，然后执行：\n"
+            f"    python scripts/verify_device.py {PORT} --check-prefs"
+        )
+
         print("\n" + "=" * 46)
         passed = sum(1 for _, v in results if v)
         for label, v in results:
             print(f"  {'PASS' if v else 'FAIL'}  {label}")
         print(f"===== 合计 {passed}/{len(results)} 项通过 =====")
+        return 0 if passed == len(results) else 1
     finally:
         ser.close()
 
 
 if __name__ == "__main__":
-    main()
+    if not PORT or MODE not in ("", "--check-prefs"):
+        print(
+            "用法：\n"
+            "  python scripts/verify_device.py COM6\n"
+            "  python scripts/verify_device.py COM6 --check-prefs"
+        )
+        sys.exit(2)
+    if MODE == "--check-prefs":
+        sys.exit(check_saved_preferences())
+    sys.exit(main())

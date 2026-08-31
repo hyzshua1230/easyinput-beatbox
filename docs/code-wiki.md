@@ -401,7 +401,7 @@ easyinput-beatbox/
 | 函数 | 签名 | 说明 |
 | --- | --- | --- |
 | `board_keys_init` | `esp_err_t board_keys_init(void)` | 配置 8 按键 + 编码器 GPIO，初始化 PCNT |
-| `board_keys_poll` | `esp_err_t board_keys_poll(board_input_snapshot_t *out)` | 读取按键态 + 编码器 detent 增量 + 按压去抖边沿 |
+| `board_keys_poll` | `esp_err_t board_keys_poll(board_input_snapshot_t *out)` | 读取按键态 + 编码器 detent 增量 + 编码器/S8 独立事件 |
 | `encoder_pcnt_init` | `static esp_err_t encoder_pcnt_init(void)` | EC11 4X 硬件正交解码（4 counts/detent） |
 
 #### sequencer.c
@@ -415,9 +415,19 @@ easyinput-beatbox/
 
 | 函数 | 签名 | 说明 |
 | --- | --- | --- |
-| `led_status_update` | `esp_err_t led_status_update(now_us, bpm, running)` | 渲染五色流光 / BPM 预览 / 停止冷蓝 |
+| `led_status_update` | `esp_err_t led_status_update(now_us, bpm, running)` | 按 Fill、A/B、Quick Settings、BPM、Beat/Idle 优先级渲染灯效 |
 | `led_status_on_beat` | `void led_status_on_beat(step, accent, now_us)` | 记录拍点用于高光跟随 |
 | `led_status_show_tempo` | `void led_status_show_tempo(bpm, now_us)` | 触发 BPM 预览 450ms |
+| `led_status_show_setting` | `void led_status_show_setting(type, percent, now_us)` | 显示 5 颗 RGB 音量/亮度电平 |
+
+#### quick_settings.c
+
+| 函数 | 签名 | 说明 |
+| --- | --- | --- |
+| `quick_settings_cycle` | `quick_settings_mode_t quick_settings_cycle(now_us)` | 长按循环 NORMAL / VOLUME / BRIGHTNESS |
+| `quick_settings_rotate` | `bool quick_settings_rotate(delta, now_us)` | 设置模式消费旋转并刷新超时 |
+| `quick_settings_touch` | `void quick_settings_touch(now_us)` | 设置模式下由编码器短按刷新超时 |
+| `quick_settings_update` | `bool quick_settings_update(now_us)` | 3 秒无操作回到 NORMAL |
 
 ---
 
@@ -534,10 +544,15 @@ typedef struct {
 // board_input_snapshot_t（board_keys.h）
 typedef struct {
     bool s[8];          // S1..S8 按下态（低电平有效）
-    bool enc_press;     // 编码器按压/S8 去抖上升沿
+    bool enc_down;      // 编码器按压稳定态
+    bool enc_short_press; // 编码器短按释放事件
+    bool enc_long_press;  // 编码器长按事件（≥800ms）
+    bool s8_press;      // S8 独立去抖按下沿
     int8_t enc_delta;   // 编码器 detent 增量（+1/-1）
 } board_input_snapshot_t;
 ```
+
+`firmware/main/control/quick_settings.c` 管理 `NORMAL → VOLUME → BRIGHTNESS → NORMAL` 模式循环与 3 秒无操作超时；设置模式下编码器旋转由 `main.c` 以 5 为步进更新现有音量/亮度状态。
 
 ### 6.4 网页设备状态
 

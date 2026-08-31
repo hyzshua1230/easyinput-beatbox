@@ -17,13 +17,19 @@ static const int s_key_gpios[8] = {
 static pcnt_unit_handle_t s_encoder_unit;
 static int s_encoder_consumed_count;
 
-/* Debounced encoder press / S8 used for transport. */
-static bool s_press_raw = false;
-static bool s_press_stable = false;
-static int64_t s_press_change_us = 0;
-static bool s_press_edge = false;
+/* 编码器按压与 S8 分别消抖，避免两个物理输入互相触发。 */
+static bool s_enc_raw = false;
+static bool s_enc_stable = false;
+static bool s_enc_long_sent = false;
+static int64_t s_enc_change_us = 0;
+static int64_t s_enc_down_us = 0;
 
-#define PRESS_DEBOUNCE_US 25000
+static bool s_s8_raw = false;
+static bool s_s8_stable = false;
+static int64_t s_s8_change_us = 0;
+
+#define BUTTON_DEBOUNCE_US 25000LL
+#define ENC_LONG_PRESS_US  800000LL
 
 #define ENCODER_COUNTS_PER_DETENT 4
 
@@ -105,10 +111,15 @@ esp_err_t board_keys_init(void)
     ESP_RETURN_ON_ERROR(gpio_config(&cfg), TAG, "gpio_config failed");
 
     ESP_RETURN_ON_ERROR(encoder_pcnt_init(), TAG, "encoder PCNT init");
-    s_press_raw = false;
-    s_press_stable = false;
-    s_press_change_us = esp_timer_get_time();
-    s_press_edge = false;
+    const int64_t now = esp_timer_get_time();
+    s_enc_raw = false;
+    s_enc_stable = false;
+    s_enc_long_sent = false;
+    s_enc_change_us = now;
+    s_enc_down_us = 0;
+    s_s8_raw = false;
+    s_s8_stable = false;
+    s_s8_change_us = now;
     ESP_LOGI(TAG, "keys + encoder ready");
     return ESP_OK;
 }
@@ -123,22 +134,45 @@ esp_err_t board_keys_poll(board_input_snapshot_t *out)
         out->s[i] = gpio_get_level(s_key_gpios[i]) == 0;
     }
 
-    /* Transport buttons: encoder press OR S8. */
-    const bool raw = (gpio_get_level(BOARD_GPIO_ENC_PRESS) == 0) || out->s[7];
     const int64_t now = esp_timer_get_time();
-    s_press_edge = false;
 
-    if (raw != s_press_raw) {
-        s_press_raw = raw;
-        s_press_change_us = now;
-    } else if ((now - s_press_change_us) >= PRESS_DEBOUNCE_US && raw != s_press_stable) {
-        s_press_stable = raw;
-        if (s_press_stable) {
-            s_press_edge = true; /* rising edge after debounce = one clean press */
+    out->enc_down = s_enc_stable;
+    out->enc_short_press = false;
+    out->enc_long_press = false;
+    out->s8_press = false;
+
+    const bool enc_raw = gpio_get_level(BOARD_GPIO_ENC_PRESS) == 0;
+    if (enc_raw != s_enc_raw) {
+        s_enc_raw = enc_raw;
+        s_enc_change_us = now;
+    } else if ((now - s_enc_change_us) >= BUTTON_DEBOUNCE_US && enc_raw != s_enc_stable) {
+        s_enc_stable = enc_raw;
+        if (s_enc_stable) {
+            s_enc_down_us = now;
+            s_enc_long_sent = false;
+        } else if (!s_enc_long_sent) {
+            /* 短按在稳定释放时上报，长按释放不再产生短按。 */
+            out->enc_short_press = true;
         }
     }
 
-    out->enc_press = s_press_edge;
+    if (s_enc_stable && !s_enc_long_sent && (now - s_enc_down_us) >= ENC_LONG_PRESS_US) {
+        s_enc_long_sent = true;
+        out->enc_long_press = true;
+    }
+    out->enc_down = s_enc_stable;
+
+    /* S8 保持独立的稳定按下沿事件。 */
+    const bool s8_raw = out->s[7];
+    if (s8_raw != s_s8_raw) {
+        s_s8_raw = s8_raw;
+        s_s8_change_us = now;
+    } else if ((now - s_s8_change_us) >= BUTTON_DEBOUNCE_US && s8_raw != s_s8_stable) {
+        s_s8_stable = s8_raw;
+        if (s_s8_stable) {
+            out->s8_press = true;
+        }
+    }
 
     out->enc_delta = 0;
 
@@ -146,8 +180,8 @@ esp_err_t board_keys_poll(board_input_snapshot_t *out)
     ESP_RETURN_ON_ERROR(pcnt_unit_get_count(s_encoder_unit, &raw_count), TAG, "pcnt read");
     const int pending_counts = raw_count - s_encoder_consumed_count;
     const int detents = pending_counts / ENCODER_COUNTS_PER_DETENT;
-    if (s_press_stable) {
-        /* Do not replay movement made while the knob is pressed. */
+    if (s_enc_stable || s_enc_raw) {
+        /* 编码器按住期间消费旋转量，释放后不回放这段移动。 */
         s_encoder_consumed_count = raw_count;
     } else if (detents != 0) {
         int bounded = detents;

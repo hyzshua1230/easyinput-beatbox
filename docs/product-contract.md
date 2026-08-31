@@ -29,7 +29,7 @@
 
 ### 节拍器
 
-- 板端可独立使用：旋钮 BPM + 编码器/S8 启停
+- 板端可独立使用：NORMAL 下旋钮调 BPM，编码器短按或 S8 启停；编码器长按进入 Quick Settings
 - 上电默认为「仅节拍器」模式：不运行鼓序列，只播放 click
 - click 开关关闭后节拍器模式静音；鼓机模式下该开关只控制是否叠加 click
 - 视觉可预期下一拍（灯来回走；电脑端拍点条）
@@ -47,12 +47,16 @@
 | S5 | Kick（GM 36） |
 | S6 | Snare（GM 38） |
 | S7 | 短按 A/B；长按 Fill |
-| S8 / 编码器按压 | Play / Stop |
+| S8 | Play / Stop |
+| 编码器短按 | Play / Stop |
+| 编码器长按 ≥800 ms | NORMAL → VOLUME → BRIGHTNESS → NORMAL |
 
 4×2 排布遵循常见 finger-drumming / MPC 习惯：底排放 Kick·Snare 根基，上排放镲片与打击乐。
 
 - 默认 4/4、16 步、6 轨（Kick / Snare / CHH / OHH / Clap / Rim）
-- Swing 50–75%（主机滑块；编码器按住旋转后续可接）
+- Swing 50–75%（主机滑块）
+- Quick Settings：NORMAL 旋转调 BPM ±1，VOLUME 调音量 ±5，BRIGHTNESS 调亮度 ±5；3 秒无编码器操作回到 NORMAL
+- 编码器按住旋转不修改参数；编码器按键与 S8 独立消抖、独立发事件
 - Pattern revision 双向同步；冲突时设备权威
 - 主机右栏为 16 步编辑器 + Live Pad，不是 8 个鼓音色假 Pad
 - **网页 REC 叠录**：只在配套 UI；写入当前编辑的 A 或 B，边播边录、不先清空；录音中锁定板端 S7/S8/编码器启停，避免误触

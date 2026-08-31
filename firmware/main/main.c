@@ -3,6 +3,7 @@
 #include "board_keys.h"
 #include "board_power.h"
 #include "clock.h"
+#include "quick_settings.h"
 #include "device_storage.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -36,6 +37,11 @@ static device_storage_snapshot_t s_startup_project = {
     .drum_mode = false,
 };
 static bool s_storage_ready;
+static bool s_preferences_dirty;
+static int64_t s_preferences_changed_us;
+
+#define QUICK_SETTINGS_VALUE_STEP 5
+#define PREFERENCES_SAVE_DELAY_US 2000000LL
 
 static void send_status(void)
 {
@@ -62,6 +68,145 @@ static void apply_encoder_bpm(int8_t delta)
     led_status_show_tempo(tempo_get_bpm(), now);
     send_status();
     ESP_LOGI(TAG, "BPM -> %u", tempo_get_bpm());
+}
+
+static uint8_t volume_to_percent(uint8_t volume)
+{
+    return (uint8_t)(((uint16_t)volume * 100u + (BEATBOX_VOLUME_MAX / 2u)) /
+                      BEATBOX_VOLUME_MAX);
+}
+
+static void show_quick_settings_feedback(int64_t now_us)
+{
+    switch (quick_settings_mode()) {
+    case QUICK_SETTINGS_VOLUME:
+        led_status_show_setting(
+            LED_SETTING_VOLUME,
+            volume_to_percent(s_audio_ready ? audio_click_get_volume() : s_startup_project.volume),
+            now_us);
+        break;
+    case QUICK_SETTINGS_BRIGHTNESS:
+        led_status_show_setting(LED_SETTING_BRIGHTNESS, led_status_get_brightness(), now_us);
+        break;
+    case QUICK_SETTINGS_NORMAL:
+    default:
+        led_status_hide_setting();
+        break;
+    }
+}
+
+static void mark_preferences_dirty(void)
+{
+    if (!s_storage_ready) {
+        return;
+    }
+    s_preferences_dirty = true;
+    s_preferences_changed_us = esp_timer_get_time();
+}
+
+static bool set_device_volume(uint8_t volume)
+{
+    if (!s_audio_ready) {
+        return false;
+    }
+    if (volume > BEATBOX_VOLUME_MAX) {
+        volume = BEATBOX_VOLUME_MAX;
+    }
+    const uint8_t old_volume = audio_click_get_volume();
+    if (audio_click_set_volume(volume) != ESP_OK) {
+        return false;
+    }
+    if (old_volume != volume) {
+        mark_preferences_dirty();
+    }
+    send_status();
+    return true;
+}
+
+static bool set_device_brightness(uint8_t brightness)
+{
+    if (brightness > 100u) {
+        brightness = 100u;
+    }
+    const uint8_t old_brightness = led_status_get_brightness();
+    if (led_status_set_brightness(brightness) != ESP_OK) {
+        return false;
+    }
+    if (old_brightness != brightness) {
+        mark_preferences_dirty();
+    }
+    send_status();
+    return true;
+}
+
+static device_preferences_t current_device_preferences(void)
+{
+    return (device_preferences_t){
+        .volume = s_audio_ready ? audio_click_get_volume() : s_startup_project.volume,
+        .brightness = led_status_get_brightness(),
+    };
+}
+
+static void apply_quick_settings_rotation(int8_t delta, int64_t now_us)
+{
+    if (!quick_settings_rotate(delta, now_us)) {
+        return;
+    }
+
+    switch (quick_settings_mode()) {
+    case QUICK_SETTINGS_VOLUME: {
+        int value = (int)audio_click_get_volume() + (int)delta * QUICK_SETTINGS_VALUE_STEP;
+        if (value < 0) {
+            value = 0;
+        } else if (value > BEATBOX_VOLUME_MAX) {
+            value = BEATBOX_VOLUME_MAX;
+        }
+        (void)set_device_volume((uint8_t)value);
+        break;
+    }
+    case QUICK_SETTINGS_BRIGHTNESS: {
+        int value = (int)led_status_get_brightness() + (int)delta * QUICK_SETTINGS_VALUE_STEP;
+        if (value < 0) {
+            value = 0;
+        } else if (value > 100) {
+            value = 100;
+        }
+        (void)set_device_brightness((uint8_t)value);
+        break;
+    }
+    case QUICK_SETTINGS_NORMAL:
+    default:
+        return;
+    }
+    show_quick_settings_feedback(now_us);
+}
+
+static void flush_preferences_if_due(int64_t now_us)
+{
+    if (!s_storage_ready || !s_preferences_dirty) {
+        return;
+    }
+    if (tempo_is_running()) {
+        /*
+         * 播放期间持续延后计时，确保停止后仍完整等待 2 秒，
+         * 而不是把播放中的空闲时间计入 NVS 保存窗口。
+         */
+        s_preferences_changed_us = now_us;
+        return;
+    }
+    if (now_us - s_preferences_changed_us < PREFERENCES_SAVE_DELAY_US) {
+        return;
+    }
+
+    const device_preferences_t prefs = current_device_preferences();
+    const esp_err_t err = device_storage_save_preferences(&prefs);
+    if (err == ESP_OK) {
+        s_preferences_dirty = false;
+        ESP_LOGI(TAG, "saved device preferences");
+    } else {
+        s_preferences_changed_us = now_us;
+        ESP_LOGW(TAG, "device preferences save failed: %s", esp_err_to_name(err));
+    }
 }
 
 static void render_event(const audio_beat_event_t *event, int64_t now_us)
@@ -198,17 +343,12 @@ static void on_host_mode(bool drum_mode)
 
 static void on_host_volume(uint8_t volume)
 {
-    if (s_audio_ready) {
-        (void)audio_click_set_volume(volume);
-    }
-    send_status();
+    (void)set_device_volume(volume);
 }
 
 static void on_host_brightness(uint8_t brightness)
 {
-    if (led_status_set_brightness(brightness) == ESP_OK) {
-        send_status();
-    }
+    (void)set_device_brightness(brightness);
 }
 
 static void on_host_pattern_set(uint8_t bank, uint32_t rev, const uint8_t *bytes)
@@ -225,6 +365,12 @@ static void on_host_pattern_set(uint8_t bank, uint32_t rev, const uint8_t *bytes
 
 static void on_host_save(void)
 {
+    if (tempo_is_running()) {
+        host_link_send_ack("save", false, pattern_revision());
+        host_link_send_error("save", "transport_running");
+        return;
+    }
+
     device_storage_snapshot_t snapshot = {
         .revision = pattern_revision(),
         .bpm = tempo_get_bpm(),
@@ -235,8 +381,15 @@ static void on_host_save(void)
         .drum_mode = s_drum_mode,
     };
     pattern_copy_all(snapshot.banks);
-    const esp_err_t err =
+    esp_err_t err =
         s_storage_ready ? device_storage_save(&snapshot) : ESP_ERR_INVALID_STATE;
+    if (err == ESP_OK) {
+        const device_preferences_t preferences = current_device_preferences();
+        err = device_storage_save_preferences(&preferences);
+        if (err == ESP_OK) {
+            s_preferences_dirty = false;
+        }
+    }
     host_link_send_ack("save", err == ESP_OK, pattern_revision());
     if (err != ESP_OK) {
         host_link_send_error("save", esp_err_to_name(err));
@@ -353,6 +506,23 @@ void app_main(void)
     } else {
         ESP_LOGW(TAG, "NVS unavailable: %s", esp_err_to_name(storage_init_error));
     }
+
+    if (s_storage_ready) {
+        device_preferences_t preferences = {
+            .volume = s_startup_project.volume,
+            .brightness = s_startup_project.brightness,
+        };
+        const esp_err_t preferences_error = device_storage_load_preferences(&preferences);
+        if (preferences_error == ESP_OK) {
+            s_startup_project.volume = preferences.volume;
+            s_startup_project.brightness = preferences.brightness;
+            ESP_LOGI(TAG, "restored device preferences");
+        } else if (preferences_error != ESP_ERR_NVS_NOT_FOUND &&
+                   preferences_error != ESP_ERR_NVS_NOT_INITIALIZED) {
+            ESP_LOGW(TAG, "device preferences unavailable: %s",
+                     esp_err_to_name(preferences_error));
+        }
+    }
     ESP_ERROR_CHECK(host_link_init());
 
     const host_link_handlers_t handlers = {
@@ -375,6 +545,7 @@ void app_main(void)
 
     ESP_ERROR_CHECK(led_status_init());
     ESP_ERROR_CHECK(led_status_set_brightness(s_startup_project.brightness));
+    quick_settings_init();
     const esp_err_t audio_err = audio_click_init();
     if (audio_err != ESP_OK) {
         ESP_LOGW(TAG, "audio init failed (%s); LEDs/keys still run", esp_err_to_name(audio_err));
@@ -406,12 +577,30 @@ void app_main(void)
     while (true) {
         board_input_snapshot_t in = {0};
         ESP_ERROR_CHECK(board_keys_poll(&in));
-        apply_encoder_bpm(in.enc_delta);
 
-        /* S8 / encoder press: Play-Stop — locked out while host REC is armed. */
-        if (in.enc_press && !s_record_armed) {
+        const int64_t input_now_us = esp_timer_get_time();
+        if (in.enc_long_press) {
+            quick_settings_cycle(input_now_us);
+            show_quick_settings_feedback(input_now_us);
+        }
+
+        if (in.enc_delta != 0) {
+            if (quick_settings_active()) {
+                apply_quick_settings_rotation(in.enc_delta, input_now_us);
+            } else {
+                apply_encoder_bpm(in.enc_delta);
+            }
+        }
+
+        if (in.enc_short_press && quick_settings_active()) {
+            quick_settings_touch(input_now_us);
+            show_quick_settings_feedback(input_now_us);
+        }
+
+        /* S8 / encoder short press: Play-Stop — locked out while host REC is armed. */
+        if ((in.enc_short_press || in.s8_press) && !s_record_armed) {
             /* Encoder click mirrors S8 in the host pad matrix when S8 wasn't the source. */
-            if (!in.s[7]) {
+            if (in.enc_short_press && !in.s[7]) {
                 host_link_send_key(7, true);
             }
             if (tempo_is_running()) {
@@ -428,6 +617,9 @@ void app_main(void)
         host_link_poll_rx();
 
         const int64_t now = esp_timer_get_time();
+        if (quick_settings_update(now)) {
+            led_status_hide_setting();
+        }
         (void)board_battery_poll(now);
 
         audio_beat_event_t beat_event;
@@ -452,6 +644,8 @@ void app_main(void)
             last_hello_us = now;
             host_link_send_hello();
         }
+
+        flush_preferences_if_due(now);
 
         vTaskDelay(1);
     }

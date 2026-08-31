@@ -55,8 +55,9 @@ EasyInput Beatbox 不是一个把按键事件发送给电脑后才发声的控�
 
 | 操作 | 行为 |
 | --- | --- |
-| 旋转编码器 | 调整 BPM，范围 60–240 |
+| 旋转编码器 | NORMAL 调 BPM；VOLUME 调音量；BRIGHTNESS 调亮度 |
 | 短按编码器或 S8 | Play / Stop |
+| 长按编码器 ≥800 ms | NORMAL → VOLUME → BRIGHTNESS → NORMAL |
 | S1 | Closed Hi-hat（GM 42） |
 | S2 | Open Hi-hat（GM 46） |
 | S3 | Clap（GM 39） |
@@ -66,7 +67,9 @@ EasyInput Beatbox 不是一个把按键事件发送给电脑后才发声的控�
 | S7 短按 | 切换 Pattern A / B |
 | S7 长按 | 按住进入 Fill，松开返回 |
 
-五颗 RGB LED 用来表示拍点、重拍和运行状态。麦克风目前不进入实时音频链路。
+VOLUME / BRIGHTNESS 模式下编码器每格调整 5；3 秒无编码器操作后自动回到 NORMAL。编码器按住旋转不改变参数，S8 与编码器按键事件保持独立。完整交互与灯效优先级见 [On-device Quick Settings](docs/on-device-quick-settings.md)。
+
+五颗 RGB LED 用来表示拍点、重拍、运行状态和 Quick Settings 电平。麦克风目前不进入实时音频链路。
 
 ## 快速开始
 
@@ -127,7 +130,7 @@ bash scripts/idf.sh -p COM6 flash
 python scripts/verify_device.py COM6
 ```
 
-脚本会通过 USB Serial 驱动板子，逐档核对 60 / 120 / 180 / 240 BPM 的实际拍点间隔，并检查 A/B、Fill、Swing、Click、Volume、灯光亮度、开机时长与 Stop，同时打印电池和供电遥测。串口写入设置了超时，设备未消费主机命令时会明确失败，不会无限等待。持久化需额外执行“保存 → 完整断电上电 → 状态回读”的人工闭环。
+脚本会通过 USB Serial 驱动板子，逐档核对 60 / 120 / 180 / 240 BPM 的实际拍点间隔，并检查 A/B、Fill、Swing、Click、Volume、灯光亮度、开机时长与 Stop，同时打印电池和供电遥测。串口写入设置了超时，设备未消费主机命令时会明确失败，不会无限等待。首阶段结束后，完整断电再上电并执行 `python scripts/verify_device.py COM6 --check-prefs`，才能确认独立音量/亮度偏好确实从 NVS 恢复。编码器长按、旋转、S8 解耦等项目仍须按 [人工验收清单](docs/on-device-quick-settings.md) 完成。
 
 两个容易踩的坑，脚本已经处理，改动验证逻辑时要注意：
 

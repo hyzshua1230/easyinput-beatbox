@@ -11,10 +11,14 @@ static led_strip_handle_t s_strip;
 static int64_t s_last_beat_us;
 static int64_t s_tempo_preview_until_us;
 static int64_t s_variation_preview_until_us;
+static int64_t s_setting_preview_until_us;
 static uint8_t s_step;
 static uint8_t s_preview_variation;
 static bool s_accent;
 static bool s_fill_active;
+static bool s_setting_active;
+static led_setting_type_t s_setting_type;
+static uint8_t s_setting_percent;
 static uint16_t s_preview_bpm;
 static uint8_t s_brightness = 100;
 
@@ -39,6 +43,9 @@ typedef struct {
 #define LED_IDLE_LEVEL       3u
 #define LED_CUE_LEVEL       38u
 #define LED_CUE_DIM_LEVEL    4u
+#define LED_SETTING_LEVEL   48u
+#define LED_SETTING_ZERO_LEVEL 8u
+#define LED_SYSTEM_MIN_BRIGHTNESS_PERCENT 3u
 
 /* One distinct, balanced color per physical pixel. */
 static const led_rgb_t s_flow_palette[] = {
@@ -54,11 +61,31 @@ static uint8_t scale_u8(uint8_t value, uint8_t scale)
     return (uint8_t)(((uint16_t)value * scale) / 255u);
 }
 
-static esp_err_t set_rgb(uint8_t index, uint8_t r, uint8_t g, uint8_t b, uint8_t scale)
+static esp_err_t set_rgb_at_brightness(uint8_t index, uint8_t r, uint8_t g, uint8_t b,
+                                       uint8_t scale, uint8_t brightness, bool ensure_visible)
 {
-    const uint8_t adjusted = (uint8_t)(((uint16_t)scale * s_brightness) / 100u);
+    uint16_t adjusted = (uint16_t)scale * brightness;
+    adjusted = ensure_visible ? (adjusted + 99u) / 100u : adjusted / 100u;
+    if (ensure_visible && scale > 0 && adjusted == 0) {
+        adjusted = 1;
+    }
+    if (adjusted > UINT8_MAX) {
+        adjusted = UINT8_MAX;
+    }
     return led_strip_set_pixel(s_strip, index, scale_u8(r, adjusted), scale_u8(g, adjusted),
                                scale_u8(b, adjusted));
+}
+
+static esp_err_t set_rgb(uint8_t index, uint8_t r, uint8_t g, uint8_t b, uint8_t scale)
+{
+    return set_rgb_at_brightness(index, r, g, b, scale, s_brightness, false);
+}
+
+static esp_err_t set_system_rgb(uint8_t index, uint8_t r, uint8_t g, uint8_t b, uint8_t scale)
+{
+    const uint8_t brightness = s_brightness == 0 ? LED_SYSTEM_MIN_BRIGHTNESS_PERCENT
+                                                 : s_brightness;
+    return set_rgb_at_brightness(index, r, g, b, scale, brightness, true);
 }
 
 static esp_err_t set_color(uint8_t index, const led_rgb_t *color, uint8_t level)
@@ -161,6 +188,20 @@ void led_status_show_variation(uint8_t variation, int64_t now_us)
     s_variation_preview_until_us = now_us + 520000;
 }
 
+void led_status_show_setting(led_setting_type_t type, uint8_t percent, int64_t now_us)
+{
+    s_setting_type = type;
+    s_setting_percent = percent > 100u ? 100u : percent;
+    s_setting_active = true;
+    s_setting_preview_until_us = now_us + 3000000LL;
+}
+
+void led_status_hide_setting(void)
+{
+    s_setting_active = false;
+    s_setting_preview_until_us = 0;
+}
+
 void led_status_set_fill(bool active)
 {
     s_fill_active = active;
@@ -199,6 +240,33 @@ esp_err_t led_status_update(int64_t now_us, uint16_t bpm, bool running)
         return led_strip_refresh(s_strip);
     }
 
+    /* ---- Quick Settings: five-pixel volume/brightness level meter. ---- */
+    if (s_setting_active && now_us < s_setting_preview_until_us) {
+        static const led_rgb_t volume_palette[BOARD_WS2812_COUNT] = {
+            {0, 135, 255}, {35, 95, 255}, {105, 55, 255}, {180, 45, 225}, {225, 45, 180},
+        };
+        static const led_rgb_t brightness_palette[BOARD_WS2812_COUNT] = {
+            {255, 72, 10}, {255, 125, 15}, {255, 175, 25}, {255, 220, 55}, {255, 245, 145},
+        };
+        const led_rgb_t *palette = s_setting_type == LED_SETTING_BRIGHTNESS
+                                       ? brightness_palette
+                                       : volume_palette;
+        const uint8_t lit = s_setting_percent == 0
+                                ? 0
+                                : (uint8_t)((s_setting_percent + 19u) / 20u);
+        for (uint8_t i = 0; i < BOARD_WS2812_COUNT; ++i) {
+            uint8_t level = i < lit ? LED_SETTING_LEVEL : 0u;
+            if (s_setting_percent == 0 && i == 0) {
+                /* 0% 仍保留极低提示，同时不改变用户设置的零值。 */
+                level = LED_SETTING_ZERO_LEVEL;
+            }
+            ESP_RETURN_ON_ERROR(
+                set_system_rgb(i, palette[i].r, palette[i].g, palette[i].b, level), TAG,
+                "setting led");
+        }
+        return led_strip_refresh(s_strip);
+    }
+
     /* ---- BPM preview: speed controls how many colors are emphasized ---- */
     if (now_us < s_tempo_preview_until_us) {
         uint16_t norm = s_preview_bpm > 60u ? (uint16_t)(s_preview_bpm - 60u) : 0u;
@@ -219,8 +287,10 @@ esp_err_t led_status_update(int64_t now_us, uint16_t bpm, bool running)
     if (!running) {
         for (int i = 0; i < BOARD_WS2812_COUNT; ++i) {
             /* hue 220 = cool blue, faint glow */
-            const uint8_t value =
-                (uint8_t)(((uint16_t)LED_IDLE_LEVEL * s_brightness) / 100u);
+            const uint8_t value = s_brightness == 0
+                                      ? 1u
+                                      : (uint8_t)(((uint16_t)LED_IDLE_LEVEL * s_brightness) /
+                                                   100u);
             ESP_RETURN_ON_ERROR(
                 led_strip_set_pixel_hsv(s_strip, (uint32_t)i, 220u, 180u, value), TAG,
                 "idle pixel");

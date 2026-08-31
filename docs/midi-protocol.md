@@ -50,7 +50,9 @@
 | 按键 | 功能 |
 | --- | --- |
 | S7 | 短按 A/B；长按 Fill |
-| S8 / 编码器按压 | Play / Stop |
+| S8 | Play / Stop |
+| 编码器短按 | Play / Stop |
+| 编码器长按 | 板端 Quick Settings 模式切换，不映射为 MIDI |
 
 ## Host → Device（标准 MIDI 映射）
 

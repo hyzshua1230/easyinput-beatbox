@@ -21,7 +21,8 @@ EasyInput Beatbox 是运行在 EasyInput V2.0 开发板上的离线节拍器和�
 
 ### 已完成
 
-- S1～S6 六个鼓垫、S7 A/B 与 Fill、S8/编码器按压启停的固件逻辑。
+- S1～S6 六个鼓垫、S7 A/B 与 Fill、S8/编码器短按独立启停的固件逻辑。
+- 编码器长按 On-device Quick Settings：音量/亮度调节、3 秒超时和 5 颗 RGB 电平反馈。
 - 60～240 BPM、96 PPQN 内部音频时钟、Swing、A/B/Fill Pattern。
 - MAX98357A 扬声器 I2S 输出及多音色混音。
 - 5 颗 WS2812 五彩流光灯效：
@@ -45,11 +46,12 @@ EasyInput Beatbox 是运行在 EasyInput V2.0 开发板上的离线节拍器和�
 
 - 固件使用 ESP-IDF 5.5.5 构建成功。
 - 目标芯片为 `esp32s3`。
-- 当前应用镜像大小为 `0x5f790`，即 391,056 字节。
-- 最小应用分区剩余 63%。
+- 当前应用镜像大小为 `0x60000`，即 393,216 字节。
+- 最小应用分区剩余 62%。
 - Bootloader、分区表和应用镜像已在真机刷写并通过哈希校验。
 - 设备启动后可以持续输出合法的 `hello` 和 `state` JSON。
-- 网页端 22 个自动测试、TypeScript 类型检查和生产构建通过。
+- 网页端 22 个自动测试和生产构建通过。
+- 独立 TypeScript 类型检查仍有既有 `app/src/midi-file.ts:73` 的 `BlobPart` 类型兼容错误；本次 Quick Settings 未修改该文件。
 - 60～240 BPM 与 Swing 时序模型验证通过。
 
 ## 3. 当前最重要的问题

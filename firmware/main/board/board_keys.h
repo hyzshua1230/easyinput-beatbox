@@ -11,7 +11,10 @@ extern "C" {
 
 typedef struct {
     bool s[8];
-    bool enc_press;
+    bool enc_down;
+    bool enc_short_press;
+    bool enc_long_press;
+    bool s8_press;
     int8_t enc_delta; /* +1 / -1 steps since last poll */
 } board_input_snapshot_t;
 

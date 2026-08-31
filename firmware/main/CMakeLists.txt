@@ -2,6 +2,7 @@ idf_component_register(
     SRCS
         "main.c"
         "device_storage.c"
+        "control/quick_settings.c"
         "board/board_power.c"
         "board/board_keys.c"
         "board/board_battery.c"
@@ -18,6 +19,7 @@ idf_component_register(
         "seq"
         "ui"
         "host"
+        "control"
     REQUIRES
         esp_driver_pcnt
         esp_driver_gpio

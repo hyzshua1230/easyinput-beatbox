@@ -81,7 +81,7 @@ UTF-8，一行一条 JSON，`\n` 结尾。非 `{` 开头的行忽略（兼容偶
 | `{"t":"brightness","v":40}` | 设置全局灯光亮度（0–100） |
 | `{"t":"pattern_get"}` | 请求 `pattern_dump` |
 | `{"t":"pattern_set","bank":0,"rev":1,"p":"<192 hex>"}` | 写入单 bank；设备采用最后写入者生效 |
-| `{"t":"save"}` | 将 A/B/Fill、BPM、Swing、音量、亮度和播放层设置持久化到 NVS |
+| `{"t":"save"}` | 停止状态下将 A/B/Fill、BPM、Swing、音量、亮度和播放层设置持久化到 NVS，并同步独立设备偏好；播放中拒绝 |
 | `{"t":"record","v":1}` | 主机叠录武装：`1` 时锁定 S7 / S8 / 编码器启停；`0` 解除 |
 | `{"t":"ping"}` | 请求 `hello` + 紧随 `state` + `pattern_dump` |
 
@@ -105,8 +105,9 @@ UTF-8，一行一条 JSON，`\n` 结尾。非 `{` 开头的行忽略（兼容偶
 能力兼容规则：
 
 - 客户端根据 `hello.caps` 显示新功能；旧固件没有对应 capability 时隐藏亮度和遥测界面。
-- 只有声明 `storage` capability 时才启用“保存到设备”；保存结果使用既有 `ack.cmd=save`。
+- 只有声明 `storage` capability 时才启用“保存到设备”；保存结果使用既有 `ack.cmd=save`。播放中设备返回 `ok=0` 和 `error.msg=transport_running`，主机应先停止再保存。
 - `state` 是设备权威状态。亮度和音量滑块可先显示本地预览，随后以设备回传值确认。
+- 设备播放期间不执行作品或偏好 NVS 写入；音量/亮度先在 RAM 即时生效，停止且连续 2 秒无修改后自动保存独立偏好。
 - `bat_mv` / `bat_pct` 是可选字段；缺失代表当前电池采样不可用，客户端必须显示 `—`，不能沿用旧值。
 - 断开设备后，电池、供电、充电和开机时长全部清空。
 
