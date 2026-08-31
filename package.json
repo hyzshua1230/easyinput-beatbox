@@ -11,7 +11,7 @@
     "desktop:dev": "pnpm --filter easyinput-beatbox-desktop dev",
     "desktop:start": "pnpm build && pnpm --filter easyinput-beatbox-desktop start"
   },
-  "pnpm": {
-    "onlyBuiltDependencies": ["electron"]
+  "devDependencies": {
+    "typescript": "^5.8.2"
   }
 }

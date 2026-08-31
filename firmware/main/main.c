@@ -3,7 +3,7 @@
 #include "board_keys.h"
 #include "board_power.h"
 #include "clock.h"
-#include "quick_settings.h"
+#include "device_controls.h"
 #include "device_storage.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -13,6 +13,7 @@
 #include "led_status.h"
 #include "nvs.h"
 #include "pattern.h"
+#include "quick_settings.h"
 #include "tempo.h"
 
 static const char *TAG = "beatbox";
@@ -37,15 +38,12 @@ static device_storage_snapshot_t s_startup_project = {
     .drum_mode = false,
 };
 static bool s_storage_ready;
-static bool s_preferences_dirty;
-static int64_t s_preferences_changed_us;
 
 #define QUICK_SETTINGS_VALUE_STEP 5
-#define PREFERENCES_SAVE_DELAY_US 2000000LL
 
 static void send_status(void)
 {
-    const uint8_t volume = s_audio_ready ? audio_click_get_volume() : 100;
+    const uint8_t volume = device_controls_get_volume();
     board_battery_status_t battery = {0};
     board_battery_get_status(&battery);
     const uint32_t uptime_s = (uint32_t)(esp_timer_get_time() / 1000000LL);
@@ -82,69 +80,18 @@ static void show_quick_settings_feedback(int64_t now_us)
     case QUICK_SETTINGS_VOLUME:
         led_status_show_setting(
             LED_SETTING_VOLUME,
-            volume_to_percent(s_audio_ready ? audio_click_get_volume() : s_startup_project.volume),
+            volume_to_percent(device_controls_get_volume()),
             now_us);
         break;
     case QUICK_SETTINGS_BRIGHTNESS:
-        led_status_show_setting(LED_SETTING_BRIGHTNESS, led_status_get_brightness(), now_us);
+        led_status_show_setting(LED_SETTING_BRIGHTNESS,
+                                device_controls_get_brightness(), now_us);
         break;
     case QUICK_SETTINGS_NORMAL:
     default:
         led_status_hide_setting();
         break;
     }
-}
-
-static void mark_preferences_dirty(void)
-{
-    if (!s_storage_ready) {
-        return;
-    }
-    s_preferences_dirty = true;
-    s_preferences_changed_us = esp_timer_get_time();
-}
-
-static bool set_device_volume(uint8_t volume)
-{
-    if (!s_audio_ready) {
-        return false;
-    }
-    if (volume > BEATBOX_VOLUME_MAX) {
-        volume = BEATBOX_VOLUME_MAX;
-    }
-    const uint8_t old_volume = audio_click_get_volume();
-    if (audio_click_set_volume(volume) != ESP_OK) {
-        return false;
-    }
-    if (old_volume != volume) {
-        mark_preferences_dirty();
-    }
-    send_status();
-    return true;
-}
-
-static bool set_device_brightness(uint8_t brightness)
-{
-    if (brightness > 100u) {
-        brightness = 100u;
-    }
-    const uint8_t old_brightness = led_status_get_brightness();
-    if (led_status_set_brightness(brightness) != ESP_OK) {
-        return false;
-    }
-    if (old_brightness != brightness) {
-        mark_preferences_dirty();
-    }
-    send_status();
-    return true;
-}
-
-static device_preferences_t current_device_preferences(void)
-{
-    return (device_preferences_t){
-        .volume = s_audio_ready ? audio_click_get_volume() : s_startup_project.volume,
-        .brightness = led_status_get_brightness(),
-    };
 }
 
 static void apply_quick_settings_rotation(int8_t delta, int64_t now_us)
@@ -155,23 +102,25 @@ static void apply_quick_settings_rotation(int8_t delta, int64_t now_us)
 
     switch (quick_settings_mode()) {
     case QUICK_SETTINGS_VOLUME: {
-        int value = (int)audio_click_get_volume() + (int)delta * QUICK_SETTINGS_VALUE_STEP;
+        int value =
+            (int)device_controls_get_volume() + (int)delta * QUICK_SETTINGS_VALUE_STEP;
         if (value < 0) {
             value = 0;
         } else if (value > BEATBOX_VOLUME_MAX) {
             value = BEATBOX_VOLUME_MAX;
         }
-        (void)set_device_volume((uint8_t)value);
+        (void)device_controls_set_volume((uint8_t)value);
         break;
     }
     case QUICK_SETTINGS_BRIGHTNESS: {
-        int value = (int)led_status_get_brightness() + (int)delta * QUICK_SETTINGS_VALUE_STEP;
+        int value =
+            (int)device_controls_get_brightness() + (int)delta * QUICK_SETTINGS_VALUE_STEP;
         if (value < 0) {
             value = 0;
         } else if (value > 100) {
             value = 100;
         }
-        (void)set_device_brightness((uint8_t)value);
+        (void)device_controls_set_brightness((uint8_t)value);
         break;
     }
     case QUICK_SETTINGS_NORMAL:
@@ -179,34 +128,6 @@ static void apply_quick_settings_rotation(int8_t delta, int64_t now_us)
         return;
     }
     show_quick_settings_feedback(now_us);
-}
-
-static void flush_preferences_if_due(int64_t now_us)
-{
-    if (!s_storage_ready || !s_preferences_dirty) {
-        return;
-    }
-    if (tempo_is_running()) {
-        /*
-         * 播放期间持续延后计时，确保停止后仍完整等待 2 秒，
-         * 而不是把播放中的空闲时间计入 NVS 保存窗口。
-         */
-        s_preferences_changed_us = now_us;
-        return;
-    }
-    if (now_us - s_preferences_changed_us < PREFERENCES_SAVE_DELAY_US) {
-        return;
-    }
-
-    const device_preferences_t prefs = current_device_preferences();
-    const esp_err_t err = device_storage_save_preferences(&prefs);
-    if (err == ESP_OK) {
-        s_preferences_dirty = false;
-        ESP_LOGI(TAG, "saved device preferences");
-    } else {
-        s_preferences_changed_us = now_us;
-        ESP_LOGW(TAG, "device preferences save failed: %s", esp_err_to_name(err));
-    }
 }
 
 static void render_event(const audio_beat_event_t *event, int64_t now_us)
@@ -343,12 +264,18 @@ static void on_host_mode(bool drum_mode)
 
 static void on_host_volume(uint8_t volume)
 {
-    (void)set_device_volume(volume);
+    if (device_controls_set_volume(volume) &&
+        quick_settings_mode() == QUICK_SETTINGS_VOLUME) {
+        show_quick_settings_feedback(esp_timer_get_time());
+    }
 }
 
 static void on_host_brightness(uint8_t brightness)
 {
-    (void)set_device_brightness(brightness);
+    if (device_controls_set_brightness(brightness) &&
+        quick_settings_mode() == QUICK_SETTINGS_BRIGHTNESS) {
+        show_quick_settings_feedback(esp_timer_get_time());
+    }
 }
 
 static void on_host_pattern_set(uint8_t bank, uint32_t rev, const uint8_t *bytes)
@@ -371,12 +298,13 @@ static void on_host_save(void)
         return;
     }
 
+    const device_preferences_t preferences = device_controls_current_preferences();
     device_storage_snapshot_t snapshot = {
         .revision = pattern_revision(),
         .bpm = tempo_get_bpm(),
         .swing = pattern_swing(),
-        .volume = s_audio_ready ? audio_click_get_volume() : 100,
-        .brightness = led_status_get_brightness(),
+        .volume = preferences.volume,
+        .brightness = preferences.brightness,
         .click = pattern_click_enabled(),
         .drum_mode = s_drum_mode,
     };
@@ -384,10 +312,9 @@ static void on_host_save(void)
     esp_err_t err =
         s_storage_ready ? device_storage_save(&snapshot) : ESP_ERR_INVALID_STATE;
     if (err == ESP_OK) {
-        const device_preferences_t preferences = current_device_preferences();
         err = device_storage_save_preferences(&preferences);
         if (err == ESP_OK) {
-            s_preferences_dirty = false;
+            device_controls_mark_preferences_saved();
         }
     }
     host_link_send_ack("save", err == ESP_OK, pattern_revision());
@@ -560,6 +487,8 @@ void app_main(void)
         ESP_ERROR_CHECK(audio_click_set_mode(s_drum_mode ? AUDIO_MODE_DRUM
                                                         : AUDIO_MODE_METRONOME));
     }
+    device_controls_init(s_storage_ready, s_audio_ready, s_startup_project.volume,
+                         send_status);
 
     ESP_ERROR_CHECK(led_status_set_solid_rgb(0, 18, 0));
     vTaskDelay(pdMS_TO_TICKS(300));
@@ -645,7 +574,7 @@ void app_main(void)
             host_link_send_hello();
         }
 
-        flush_preferences_if_due(now);
+        device_controls_flush_preferences_if_due(now, tempo_is_running());
 
         vTaskDelay(1);
     }

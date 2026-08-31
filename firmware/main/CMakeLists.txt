@@ -2,6 +2,7 @@ idf_component_register(
     SRCS
         "main.c"
         "device_storage.c"
+        "control/device_controls.c"
         "control/quick_settings.c"
         "board/board_power.c"
         "board/board_keys.c"

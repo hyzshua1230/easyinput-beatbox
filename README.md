@@ -152,6 +152,14 @@ pnpm dev
 
 ```bash
 pnpm test
+pnpm exec tsc --noEmit
+pnpm build
+```
+
+发布前可使用统一门禁：
+
+```bash
+python scripts/release_check.py
 ```
 
 ### 启动桌面应用
@@ -202,6 +210,7 @@ easyinput-beatbox/
 │       ├── audio/     I2S、click、采样播放与混音
 │       ├── seq/       时钟、Pattern 与音序器
 │       ├── ui/        RGB 状态显示
+│       ├── control/   Quick Settings 与统一设备参数控制
 │       └── host/      USB Serial 主机协议
 ├── app/               Vite + Web Serial 网页应用
 ├── desktop/           Electron 桌面封装
@@ -218,17 +227,20 @@ easyinput-beatbox/
 - [主机协议](docs/host-protocol.md)：USB Serial JSON Lines 消息与同步规则。
 - [MIDI 语义](docs/midi-protocol.md)：Clock、运输控制、GM Channel 10 与设备管理命令。
 - [USB MIDI 可行性记录](docs/usb-midi-spike.md)：为什么当前保留 Serial，以及替换运输层需要满足的门槛。
+- [发布检查清单](docs/release-checklist.md)：自动门禁、真机协议、实体交互和一小时稳定性验收。
 
 ## 开发与验收
 
 ```bash
-pnpm build
-pnpm test
-./scripts/check_board_baseline.sh
-./scripts/check_timing_model.py
+python scripts/release_check.py
+
+# 可选：连接真机执行一小时稳定性测试
+python scripts/soak_test.py COM6 --hours 1
 ```
 
-静态检查通过不等于真机验收完成。发声、灯光、60/120/240 BPM、Swing、长时间漂移、USB 插拔和 Pattern 同步仍应在真实硬件上验证。
+Quick Settings 基线已完成 23 / 23 项协议真机验证和断电 NVS 恢复验证。
+后续固件修改仍必须重新执行 [发布检查清单](docs/release-checklist.md)；静态检查不能替代
+发声、灯光、按键、USB 插拔和长时间漂移的真实硬件验收。
 
 ## AI / Agent 协作
 

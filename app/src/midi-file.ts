@@ -70,7 +70,9 @@ export function createMidiFile(pattern: PatternBanks, bpm: number, swing: number
 }
 
 export function downloadMidiFile(filename: string, bytes: Uint8Array) {
-  const blob = new Blob([bytes], { type: "audio/midi" });
+  const data = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(data).set(bytes);
+  const blob = new Blob([data], { type: "audio/midi" });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;

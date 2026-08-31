@@ -1,8 +1,8 @@
 # EasyInput Beatbox 开发交接
 
-更新时间：2026-08-30  
-当前分支：`main`  
-当前提交：`595c9f0 完善五彩灯效与设备联调资料`  
+更新时间：2026-08-31
+当前分支：`main`
+已验证基线：`0c5e95f feat(firmware): add on-device quick settings`
 远程仓库：<https://github.com/hyzshua1230/easyinput-beatbox>
 
 ## 1. 项目定位
@@ -46,17 +46,17 @@ EasyInput Beatbox 是运行在 EasyInput V2.0 开发板上的离线节拍器和�
 
 - 固件使用 ESP-IDF 5.5.5 构建成功。
 - 目标芯片为 `esp32s3`。
-- 当前应用镜像大小为 `0x60000`，即 393,216 字节。
+- 当前应用镜像大小为 `0x600b0`，即 393,392 字节。
 - 最小应用分区剩余 62%。
 - Bootloader、分区表和应用镜像已在真机刷写并通过哈希校验。
 - 设备启动后可以持续输出合法的 `hello` 和 `state` JSON。
-- 网页端 22 个自动测试和生产构建通过。
-- 独立 TypeScript 类型检查仍有既有 `app/src/midi-file.ts:73` 的 `BlobPart` 类型兼容错误；本次 Quick Settings 未修改该文件。
+- 网页端 22 个自动测试、独立 TypeScript 类型检查和生产构建通过。
 - 60～240 BPM 与 Swing 时序模型验证通过。
+- Quick Settings 协议真机验证 23 / 23 通过，完整断电后 `run=0 vol=75 bright=25` 恢复通过。
 
-## 3. 当前最重要的问题
+## 3. 已关闭问题与剩余风险
 
-### 3.1 网页控制无法稳定写入设备（已实现修复，待刷机验收）
+### 3.1 网页控制无法稳定写入设备（已关闭）
 
 现象：
 
@@ -72,14 +72,13 @@ EasyInput Beatbox 是运行在 EasyInput V2.0 开发板上的离线节拍器和�
 - 保留原有逐行 JSON 解析和协议 v2。
 - 真机验证脚本增加 `write_timeout`，避免主机写入异常时无限等待。
 
-验收标准：
+真机验收结果：
 
 - 主机发送 `{"t":"ping"}` 后，设备立即回传 `hello`、Pattern 和 `state`。
-- 音量依次设置为 127、60、10、0，设备回传的 `state.vol` 与命令一致。
-- 音量 0 时真机静音，恢复到 100 后正常发声。
-- 连续快速拖动滑块不会阻塞、断开或产生旧命令覆盖新命令。
+- BPM、A/B、Fill、Swing、Click、音量、亮度和保存命令均完成自动真机验证。
+- 播放中 `save` 返回 `transport_running`，停止状态保存和断电恢复通过。
 
-### 3.2 S7 的反馈不明显
+### 3.2 S7 与设置反馈（已关闭）
 
 当前设计：
 
@@ -87,20 +86,17 @@ EasyInput Beatbox 是运行在 EasyInput V2.0 开发板上的离线节拍器和�
 - S7 按住超过 280 ms：进入 Fill，松开退出。
 - 网页 REC 武装时会锁定 S7。
 
-已知体验问题：
+当前 A/B 具有方向提示，Fill 具有持续舞台提示；Quick Settings 使用独立电平提示，
+并保持 `Fill > A/B > Quick Settings > BPM > Beat/Idle` 优先级。S7、S8 和编码器
+已在本轮人工操作中确认功能正常。
 
-- 设备默认处于节拍器模式并停止播放，此时 A/B 和 Fill 没有可听差异。
-- A/B 请求只有音序器 tick 到达十六分音符边界时才真正应用。
-- `sequencer_on_tick()` 目前受鼓机模式控制；未开启鼓机时，A/B 请求可能一直处于等待状态。
-- 当前灯光没有明确显示 A、B 或 Fill 状态。
-- 一次 20 秒串口采样没有捕获到 S7 的 `key i=6` 消息；如果采样期间确实按下了 S7，
-  还需要继续检查 GPIO7 的实物输入。
+### 3.3 v1.0-alpha 剩余验证
 
-建议后续单独处理：
-
-- 停止状态下立即应用 A/B；播放状态继续在节拍网格边界切换。
-- 用灯光短暂提示 A、B 和 Fill。
-- 先做 S6/S7/S8 对照采样，再判断是否存在 GPIO7 硬件问题。
+- `device_controls.c/.h` 轻量重构和主机设置模式 LED 即时刷新已通过 ESP-IDF 5.5.5 构建，
+  但当前 Web Serial 页面占用 `COM6`，新镜像尚未刷入复验。
+- `soak_test.py` 已完成语法和串口占用错误路径检查；正式一小时稳定性测试尚未执行。
+- 刷入新镜像后应重新运行 `verify_device.py`、断电偏好恢复和实体编码器/Web 联动验收，
+  不能直接继承 `0c5e95f` 基线的真机结论。
 
 ## 4. 本轮扩展状态
 
@@ -321,14 +317,17 @@ firmware/main/board/board_battery.h
 
 完成门槛：电压读数稳定、供电状态正确、uptime 单调递增。
 
-### 阶段 D：完整验收（协议与客户端已完成，物理观感仍需人工确认）
+### 阶段 D：完整验收（Quick Settings 基线已完成）
 
 1. 前端自动测试、类型检查和生产构建。
 2. ESP-IDF 5.5.5 固件构建。
 3. 重新执行板级静态检查。
 4. 已验明 `COM6` / `ESP32-S3` / `C4:9E:7E:07:9F:D8` 并在用户授权后刷机。
-5. 新版自动真机项目均通过：完整运行中 18/19，60 BPM 因现场按键干扰后单独重测通过；NVS 保存 ACK、恢复和网页保存回执均验证成功。
+5. 新版自动真机项目 23 / 23 通过；NVS 保存 ACK、断电恢复和网页状态回读均验证成功。
 6. 更新协议文档与作业证据。
+
+后续发布统一执行 [release-checklist.md](release-checklist.md)，并使用
+`scripts/soak_test.py` 完成一小时稳定性门禁。
 
 ## 11. 构建与刷机
 
@@ -361,13 +360,9 @@ EasyInput V2.0 进入下载模式的操作是：开机状态下短按并松开�
 - 不把电池百分比描述成精密测量。
 - 保留用户已有修改，不清理或覆盖无关文件。
 
-## 13. Git 状态说明
+## 13. Git 与发布说明
 
-交接文档生成前：
-
-- `main` 与 `origin/main` 均位于提交 `595c9f0`。
-- 远程仓库已切换到用户自己的 `hyzshua1230/easyinput-beatbox`。
-- 工作区只有 `.understand-anything/` 本地分析缓存未跟踪。
-- 该缓存不应提交到 Git。
-
-本交接文档及本轮代码尚未提交。
+- `main` / `origin/main` 的已验证 Quick Settings 基线为 `0c5e95f`。
+- 标签 `quick-settings-hil-pass` 指向该基线。
+- `.understand-anything/`、构建目录和串口日志属于本地生成物，不应提交。
+- v1.0-alpha 后续提交必须重新执行 [发布检查清单](release-checklist.md)，不能继承旧提交的真机结论。
