@@ -502,6 +502,16 @@ void app_main(void)
         ESP_LOGW(TAG, "SoftAP unavailable: %s", esp_err_to_name(wifi_err));
     }
 
+    const esp_err_t wifi_err = wifi_manager_start();
+    if (wifi_err == ESP_OK) {
+        const esp_err_t web_err = web_server_start();
+        if (web_err != ESP_OK) {
+            ESP_LOGW(TAG, "WebSocket server unavailable: %s", esp_err_to_name(web_err));
+        }
+    } else {
+        ESP_LOGW(TAG, "SoftAP unavailable: %s", esp_err_to_name(wifi_err));
+    }
+
     ESP_ERROR_CHECK(led_status_set_solid_rgb(0, 18, 0));
     vTaskDelay(pdMS_TO_TICKS(300));
     ESP_ERROR_CHECK(led_status_clear());

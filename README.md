@@ -283,6 +283,8 @@ Quick Settings 基线已完成 23 / 23 项协议真机验证和断电 NVS 恢复
 
 v1.1 的新增网络路径仍需重点人工验收：热点 SSID 唯一性、手机/电脑连接、WebSocket 单通道命令、USB ↔ Wi-Fi 双向状态同步，以及 Wi-Fi 流量下 240 BPM 的无 reset、无明显漂移和无音频卡顿。
 
+v1.1 的新增网络路径仍需重点人工验收：热点 SSID 唯一性、手机/电脑连接、WebSocket 单通道命令、USB ↔ Wi-Fi 双向状态同步，以及 Wi-Fi 流量下 240 BPM 的无 reset、无明显漂移和无音频卡顿。
+
 ## AI / Agent 协作
 
 项目把两类知识分开维护：上游 [easyinput-board-cy](https://github.com/CY-CHENYUE/easyinput-board-cy) 描述引脚、电源、信号方向和安全边界等不可随意改变的板级事实；本仓库的 Beatbox 产品约定描述键位、节拍、Pattern 与协议等产品行为。
